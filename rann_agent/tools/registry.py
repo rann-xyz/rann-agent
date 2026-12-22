@@ -63,11 +63,16 @@ class ToolResult:
 
 class ToolRegistry:
     """
-    Central registry for all tools
+    Central registry for all tools.
+
+    ``workspace_root`` scopes every tool to a single project directory and
+    ``user_id`` is the server-derived identity of the authenticated caller.
     """
 
-    def __init__(self, config):
+    def __init__(self, config, workspace_root=None, user_id: str | None = None):
         self.config = config
+        self.workspace_root = workspace_root
+        self.user_id = user_id
         self.tools: dict[str, Tool] = {}
 
         # Register built-in tools
@@ -76,54 +81,63 @@ class ToolRegistry:
         logger.info("tool_registry_init", tools=len(self.tools))
 
     def _register_builtin_tools(self):
-        """Register all built-in tools"""
+        """Register all built-in tools."""
         from rann_agent.tools.code_exec import CodeExecTool
         from rann_agent.tools.files import FileReadTool, FileSearchTool, FileWriteTool
         from rann_agent.tools.git import GitTool
         from rann_agent.tools.terminal import TerminalTool
         from rann_agent.tools.web import WebExtractTool, WebSearchTool
 
-        # Register each tool
-        for tool_class in [
-            TerminalTool,
-            FileReadTool,
-            FileWriteTool,
-            FileSearchTool,
-            WebSearchTool,
-            WebExtractTool,
-            CodeExecTool,
-            GitTool,
-        ]:
-            tool = tool_class(self.config)
-            self.tools[tool.name] = tool
+        workspace = self.workspace_root
+
+        self.tools[TerminalTool.name] = TerminalTool(
+            self.config, workspace_root=workspace, user_id=self.user_id
+        )
+        self.tools[FileReadTool.name] = FileReadTool(self.config, workspace_root=workspace)
+        self.tools[FileWriteTool.name] = FileWriteTool(self.config, workspace_root=workspace)
+        self.tools[FileSearchTool.name] = FileSearchTool(self.config, workspace_root=workspace)
+        self.tools[WebSearchTool.name] = WebSearchTool(self.config)
+        self.tools[WebExtractTool.name] = WebExtractTool(self.config)
+        self.tools[CodeExecTool.name] = CodeExecTool(
+            self.config, workspace_root=workspace, user_id=self.user_id
+        )
+        self.tools[GitTool.name] = GitTool(
+            self.config, workspace_root=workspace, user_id=self.user_id
+        )
 
     def register(self, tool: Tool):
-        """Register a custom tool"""
+        """Register a custom tool."""
         self.tools[tool.name] = tool
         logger.info("tool_registered", name=tool.name)
 
     # Class-level aliases for tool name compatibility
     TOOL_ALIASES = {
         "shell": "terminal",  # Map 'shell' alias to 'terminal' tool
+        "read_file": "file_read",
+        "search_files": "file_search",
     }
 
     def get(self, name: str) -> Tool | None:
-        """Get tool by name (with alias support)"""
-        # First try exact match
+        """Get a tool by name (with alias support)."""
         tool = self.tools.get(name)
         if tool:
             return tool
-        
-        # Check for aliases
+
         if name in self.TOOL_ALIASES:
             return self.tools.get(self.TOOL_ALIASES[name])
-        
+
         return None
 
+    def _is_enabled(self, name: str) -> bool:
+        """Return True when the tool (or one of its aliases) is enabled."""
+        enabled = self.config.tools.enabled
+        if name in enabled:
+            return True
+        return any(alias in enabled for alias, real in self.TOOL_ALIASES.items() if real == name)
+
     def get_enabled(self) -> list[Tool]:
-        """Get list of enabled tools"""
-        enabled_names = self.config.tools.enabled
-        return [tool for name, tool in self.tools.items() if name in enabled_names]
+        """Get list of enabled tools."""
+        return [tool for name, tool in self.tools.items() if self._is_enabled(name)]
 
     async def execute(self, name: str, parameters: dict[str, Any]) -> dict[str, Any]:
         """
@@ -142,7 +156,7 @@ class ToolRegistry:
 
         # Check if tool is enabled
         resolved_name = self.TOOL_ALIASES.get(name, name)
-        if name not in self.config.tools.enabled and resolved_name not in self.config.tools.enabled:
+        if not self._is_enabled(resolved_name):
             return ToolResult(tool=name, success=False, error=f"Tool not enabled: {name}").to_dict()
 
         try:
@@ -161,21 +175,21 @@ class ToolRegistry:
             return ToolResult(tool=name, success=False, error=str(e)).to_dict()
 
     def list_tools(self) -> list[dict[str, str]]:
-        """List all available tools"""
+        """List all available tools."""
         return [
             {
                 "name": tool.name,
                 "description": tool.description,
-                "enabled": tool.name in self.config.tools.enabled,
+                "enabled": self._is_enabled(tool.name),
             }
             for tool in self.tools.values()
         ]
 
     def get_definitions(self) -> list[dict[str, Any]]:
-        """Get OpenAI-compatible tool definitions for LLM function calling"""
+        """Get OpenAI-compatible tool definitions for LLM function calling."""
         definitions = []
         for tool in self.tools.values():
-            if tool.name not in self.config.tools.enabled:
+            if not self._is_enabled(tool.name):
                 continue
             # Add the primary tool name
             definitions.append(
@@ -209,7 +223,11 @@ class ToolRegistry:
                                     "type": "object",
                                     "properties": tool.parameters,
                                     "required": (
-                                        [k for k, v in tool.parameters.items() if v.get("required", False)]
+                                        [
+                                            k
+                                            for k, v in tool.parameters.items()
+                                            if v.get("required", False)
+                                        ]
                                         if tool.parameters
                                         else []
                                     ),

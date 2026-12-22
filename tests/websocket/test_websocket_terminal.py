@@ -1,27 +1,24 @@
 """
-Tests for WebSocket Terminal Implementation
+Tests for the WebSocket terminal.
 
-Tests cover:
-- WebSocket connection
-- Authentication
-- Authorization
-- Command execution
-- Output streaming
-- Session management
+Cover:
+- TerminalSessionManager lifecycle and limits
+- Message protocol constants
+- Authentication requirement on the WebSocket endpoint
+- No host shell execution (PTY is created through Docker exec)
 """
 
-import asyncio
-import json
-from unittest.mock import AsyncMock, MagicMock, patch
+import inspect
 
 import pytest
 from fastapi.testclient import TestClient
-from rann_agent.web.app import app
 
+from rann_agent.web.app import app
 from rann_agent.web.websocket_terminal import (
+    RealPTYTerminal,
+    TerminalMessage,
     TerminalSessionManager,
     TerminalStatus,
-    WebSocketTerminal,
 )
 
 
@@ -33,86 +30,76 @@ def client():
 
 @pytest.fixture
 def terminal_manager():
-    """Create terminal session manager."""
-    manager = TerminalSessionManager()
-    return manager
+    """Create a fresh terminal session manager."""
+    return TerminalSessionManager()
 
 
-class TestWebSocketTerminalSession:
-    """Test terminal session management."""
+class TestTerminalSessionManager:
+    """Terminal session lifecycle."""
 
-    def test_create_session(self, terminal_manager):
-        """Should create terminal session."""
-        websocket = MagicMock()
-        session = asyncio.get_event_loop().run_until_complete(
-            terminal_manager.create_session("user_1", "project_1", websocket)
-        )
+    async def test_create_session(self, terminal_manager):
+        session = await terminal_manager.create_session("user_1", "project_1", "container_1")
 
         assert session.id.startswith("term_")
         assert session.user_id == "user_1"
         assert session.project_id == "project_1"
-        assert session.status == TerminalStatus.CONNECTING
+        assert session.status == TerminalStatus.CREATED
 
-    def test_get_session(self, terminal_manager):
-        """Should retrieve session by ID."""
-        websocket = MagicMock()
-        session = asyncio.get_event_loop().run_until_complete(
-            terminal_manager.create_session("user_1", "project_1", websocket)
-        )
-
-        retrieved = asyncio.get_event_loop().run_until_complete(
-            terminal_manager.get_session(session.id)
-        )
-
+    async def test_get_session(self, terminal_manager):
+        session = await terminal_manager.create_session("user_1", "project_1", "container_1")
+        retrieved = await terminal_manager.get_session(session.id)
+        assert retrieved is not None
         assert retrieved.id == session.id
 
-    def test_remove_session(self, terminal_manager):
-        """Should remove session."""
-        websocket = MagicMock()
-        session = asyncio.get_event_loop().run_until_complete(
-            terminal_manager.create_session("user_1", "project_1", websocket)
-        )
+    async def test_remove_session(self, terminal_manager):
+        session = await terminal_manager.create_session("user_1", "project_1", "container_1")
 
-        result = asyncio.get_event_loop().run_until_complete(
-            terminal_manager.remove_session(session.id)
-        )
+        assert await terminal_manager.remove_session(session.id) is True
+        assert await terminal_manager.get_session(session.id) is None
+        assert await terminal_manager.remove_session(session.id) is False
 
-        assert result is True
-        assert (
-            asyncio.get_event_loop().run_until_complete(terminal_manager.get_session(session.id))
-            is None
-        )
+    async def test_attach_and_detach(self, terminal_manager):
+        session = await terminal_manager.create_session("user_1", "project_1", "container_1")
 
+        await terminal_manager.attach_websocket(session.id, object())
+        assert session.status == TerminalStatus.ATTACHED
+        assert session.websocket_active is True
 
-class TestWebSocketTerminalEndpoint:
-    """Test WebSocket terminal endpoint."""
+        with pytest.raises(ValueError, match="already attached"):
+            await terminal_manager.attach_websocket(session.id, object())
 
-    def test_websocket_requires_auth(self, client):
-        """WebSocket should require authentication."""
-        with client.websocket_connect("/ws/projects/test-project/terminal"):
-            # Should close immediately without auth
-            with pytest.raises(Exception):
-                pass  # Connection should be closed
+        await terminal_manager.detach_websocket(session.id)
+        assert session.status == TerminalStatus.DETACHED
+        assert session.websocket_active is False
 
-    def test_websocket_rejects_invalid_project(self, client):
-        """WebSocket should reject non-existent project."""
-        # This would require proper authentication setup
-        pass
+    async def test_session_limit_per_project(self, terminal_manager):
+        from rann_agent.web import websocket_terminal
 
-    def test_message_protocol(self):
-        """Test message protocol structure."""
-        # Test message types
-        assert TerminalSessionManager.__name__ is not None
+        original = websocket_terminal.MAX_SESSIONS_PER_PROJECT
+        websocket_terminal.MAX_SESSIONS_PER_PROJECT = 2
+        try:
+            await terminal_manager.create_session("user_1", "project_1", "c1")
+            await terminal_manager.create_session("user_1", "project_1", "c1")
+            with pytest.raises(ValueError, match="per project"):
+                await terminal_manager.create_session("user_1", "project_1", "c1")
+        finally:
+            websocket_terminal.MAX_SESSIONS_PER_PROJECT = original
+
+    async def test_list_sessions_filters_by_project(self, terminal_manager):
+        await terminal_manager.create_session("user_1", "project_a", "c1")
+        await terminal_manager.create_session("user_1", "project_b", "c2")
+
+        sessions = terminal_manager.list_sessions(project_id="project_a")
+        assert len(sessions) == 1
+        assert sessions[0].project_id == "project_a"
 
 
 class TestTerminalMessage:
-    """Test terminal message types."""
+    """Terminal message protocol."""
 
     def test_message_types(self):
-        """Verify all message types exist."""
-        from rann_agent.web.websocket_terminal import TerminalMessage
-
         assert hasattr(TerminalMessage, "INPUT")
+        assert hasattr(TerminalMessage, "OUTPUT")
         assert hasattr(TerminalMessage, "STDOUT")
         assert hasattr(TerminalMessage, "STDERR")
         assert hasattr(TerminalMessage, "EXIT")
@@ -123,61 +110,30 @@ class TestTerminalMessage:
         assert hasattr(TerminalMessage, "STATUS")
 
 
-class TestTerminalAuthorization:
-    """Test terminal authorization."""
+class TestTerminalWebSocketAuth:
+    """The WebSocket endpoint must require authentication."""
 
-    def test_user_cannot_access_other_user_terminal(self):
-        """User A should not be able to access User B's terminal."""
-        # This requires mock database setup
-        pass
-
-    def test_revoked_session_rejected(self):
-        """Revoked session should be rejected."""
-        pass
-
-
-class TestCommandExecution:
-    """Test command execution through terminal."""
-
-    def test_command_execution_structure(self):
-        """Verify command execution architecture."""
-        # Verify terminal uses sandbox provider
-        import inspect
-
-        from rann_agent.web.websocket_terminal import WebSocketTerminal
-
-        source = inspect.getsource(WebSocketTerminal._handle_input)
-
-        # Should use sandbox_provider.execute
-        assert "sandbox_provider.execute" in source or "sandbox_provider" in source
-
-        # Should NOT call subprocess directly on host
-        assert "subprocess.Popen" not in source
-        assert "subprocess.run" not in source
+    def test_websocket_requires_auth(self, client):
+        with pytest.raises(Exception):
+            with client.websocket_connect("/ws/projects/test-project/terminal") as websocket:
+                websocket.receive_text()
 
 
 class TestTerminalSecurity:
-    """Test terminal security properties."""
+    """The terminal must never execute a shell on the host."""
 
-    def test_no_host_shell_execution(self):
-        """Terminal should never execute on host."""
-        import inspect
+    def test_terminal_does_not_use_subprocess(self):
+        source = inspect.getsource(RealPTYTerminal)
+        assert "subprocess" not in source
 
-        from rann_agent.web.websocket_terminal import WebSocketTerminal
+    def test_pty_is_created_through_docker_exec(self):
+        source = inspect.getsource(RealPTYTerminal._start_pty)
+        assert "exec_create" in source
 
-        source = inspect.getsource(WebSocketTerminal._handle_input)
-
-        # Command execution goes through sandbox provider
-        assert "self.sandbox_provider.execute" in source
-
-    def test_message_output_escaping(self):
-        """Output messages should be properly formatted JSON."""
-        message = {"type": "stdout", "data": "test output"}
-        encoded = json.dumps(message)
-        decoded = json.loads(encoded)
-
-        assert decoded["type"] == "stdout"
-        assert decoded["data"] == "test output"
+    def test_output_streaming_is_non_blocking(self):
+        """recv() must be offloaded to a thread so the event loop is not blocked."""
+        source = inspect.getsource(RealPTYTerminal.stream_output)
+        assert "to_thread" in source
 
 
 if __name__ == "__main__":

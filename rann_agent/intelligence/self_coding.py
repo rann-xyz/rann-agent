@@ -8,9 +8,10 @@ this system enables safe self-modification.
 import hashlib
 import re
 from dataclasses import dataclass
-from rann_agent.utils.datetime_compat import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 
 @dataclass

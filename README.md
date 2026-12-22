@@ -4,15 +4,12 @@ Autonomous AI engineering platform with stateful execution, tool isolation, and 
 
 ## ⚠️ SECURITY NOTICE
 
-**AUTHENTICATION_GATE: VERIFIED** ✅
+**Execution isolation requires Docker.** The default execution backend is the
+container backend and fails closed when Docker is unavailable. Development
+backends (`RANN_EXECUTION_BACKEND=fake_container` or `local`) run commands on
+the host and must not be used with untrusted input.
 
-**EXECUTION_GATE: NOT READY** ⚠️
-
-**CURRENT STATUS: Development environment only. DO NOT expose arbitrary execution publicly.**
-
-The execution layer lacks container/VM isolation. Server environments are not protected.
-
-See [SECURITY.md](SECURITY.md) and [docs/STATUS.md](docs/STATUS.md) for full details.
+See [SECURITY.md](SECURITY.md) and [docs/STATUS.md](docs/STATUS.md) for details.
 
 ---
 
@@ -39,6 +36,9 @@ python -m rann_agent.web.app
 # Run a task
 rann run "create a file hello.txt with content 'Hello World'"
 ```
+
+Development without Docker: set `RANN_EXECUTION_BACKEND=fake_container`
+(host subprocess, not a sandbox). The default is `container` and fails closed.
 
 ---
 

@@ -4,8 +4,9 @@ Builds a deepening model of the user across sessions.
 """
 
 import json
-from rann_agent.utils.datetime_compat import UTC, datetime
 from typing import Any
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 
 class UserModel:

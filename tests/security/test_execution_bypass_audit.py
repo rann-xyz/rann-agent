@@ -1,205 +1,163 @@
 """
-Regression tests to ensure NO arbitrary execution BYPASSES ExecutionBackend.
+Regression tests: agent-controlled execution must route through ExecutionBackend.
 
-These tests verify:
-1. All agent-controlled execution routes through ExecutionBackend
-2. No shell=True with arbitrary agent-controlled values
-3. No os.system() calls
-4. No direct subprocess for arbitrary execution
-
-These tests run WITHOUT Docker runtime - they verify SOURCE CODE architecture.
+Static, AST-based checks (no Docker required). These replace the previous
+print-only "audit" script, which had no assertions, imported a hardcoded
+developer path and therefore always "passed" as long as it could be imported.
 """
 
+from __future__ import annotations
+
 import ast
-import inspect
-import os
-import sys
+from pathlib import Path
 
-import astunparse
+import pytest
 
-sys.path.insert(0, "/home/userland/rann-agent")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PACKAGE_ROOT = REPO_ROOT / "rann_agent"
+TOOLS_DIR = PACKAGE_ROOT / "tools"
 
-print("=" * 80)
-print("EXECUTION BYPASS REGRESSION TEST")
-print("=" * 80)
-
-# ============================================================================
-# STATIC ANALYSIS: Check for bypass patterns
-# ============================================================================
-
-BYPASS_PATTERNS = {
-    "os.system": "os.system(",
-    "os.popen": "os.popen(",
-    "subprocess.Popen": "subprocess.Popen(",
-    "subprocess.call": "subprocess.call(",
-    "subprocess.check_output": "subprocess.check_output(",
-    "subprocess.check_call": "subprocess.check_call(",
-    "asyncio.create_subprocess_shell": "asyncio.create_subprocess_shell(",
-    "asyncio.create_subprocess_exec": "asyncio.create_subprocess_exec(",
-    "shell=True with cmd params": "shell=True",
-}
-
-
-def check_file_for_bypass(filepath: str) -> list[dict]:
-    """Check a file for potential bypass patterns."""
-    results = []
-
-    try:
-        with open(filepath, "r") as f:
-            content = f.read()
-    except:
-        return results
-
-    for pattern_name, pattern in BYPASS_PATTERNS.items():
-        if pattern in content:
-            lines = content.split("\n")
-            for i, line in enumerate(lines, 1):
-                if pattern in line:
-                    # Skip if it's in a comment or string that's documentation
-                    stripped = line.strip()
-                    if not stripped.startswith("#") and not stripped.startswith("*"):
-                        results.append(
-                            {
-                                "file": filepath,
-                                "line": i,
-                                "pattern": pattern_name,
-                                "content": line.strip()[:100],
-                            }
-                        )
-
-    return results
-
-
-def is_bypass_risk(filepath: str, line_content: str) -> str | None:
-    """Determine if a subprocess call is a BYPASS RISK (agent-controlled)."""
-
-    # Known internal/infrastructure uses that are NOT bypass risks
-    TRUSTED_USES = [
-        # Execution backend implementation
-        "rann_agent/execution/__init__.py",
-        # Verification tools
-        "rann_agent/core/verification.py",
-        # Rollback engine (internal operations)
-        "rann_agent/core/rollback_engine.py",
-        # Security sandbox (internal)
-        "rann_agent/security/sandbox.py",
-        # Configuration parsing
-        "rann_agent/config.py",
-        # Startup/initialization
-    ]
-
-    for trusted in TRUSTED_USES:
-        if trusted in filepath:
-            return "TRUSTED_INTERNAL"
-
-    # Check if it's using ExecutionBackend
-    if "ExecutionBackend" in line_content or "get_execution_backend" in line_content:
-        return "ROUTES_THROUGH_BACKEND"
-
-    return "BYPASS_RISK"
-
-
-# ============================================================================
-# CHECK ALL TOOLS THAT COULD EXECUTE ARBITRARY COMMANDS
-# ============================================================================
-
-TOOLS_TO_CHECK = [
-    "rann_agent/tools/terminal.py",
-    "rann_agent/tools/code_exec.py",
-    "rann_agent/tools/advanced_tools.py",
-    "rann_agent/tools/testing_tools.py",
-    "rann_agent/tools/intelligence_tools.py",
-    "rann_agent/tools/git.py",
-    "rann_agent/tools/real_terminal.py",
-    "rann_agent/tools/filesystem.py",
-    "rann_agent/intelligence/self_coding.py",
-]
-
-print("\n1. Checking for BYPASS PATTERNS in execution tools...")
-print("-" * 80)
-
-bypass_count = 0
-for tool_path in TOOLS_TO_CHECK:
-    full_path = f"/home/userland/rann-agent/{tool_path}"
-    bypasses = check_file_for_bypass(full_path)
-
-    for b in bypasses:
-        risk = is_bypass_risk(b["file"], b["content"])
-        if risk == "BYPASS_RISK":
-            print(f"  🔴 {b['file']}:{b['line']}")
-            print(f"     Pattern: {b['pattern']}")
-            print(f"     Code: {b['content']}")
-            bypass_count += 1
-        else:
-            print(f"  ⚠️ {b['file']}:{b['line']} - {risk}")
-
-print(f"\nTotal bypass risks found: {bypass_count}")
-
-# ============================================================================
-# VERIFY EXECUTION BACKEND INTEGRATION
-# ============================================================================
-
-print("\n2. Verifying tools route through ExecutionBackend...")
-print("-" * 80)
-
-TOOLS_REQUIRING_BACKEND = [
+# Tools that must never run commands directly: they have to go through the
+# execution backend (which is fail-closed and container-isolated by default).
+EXECUTION_TOOLS = [
     "terminal.py",
     "code_exec.py",
+    "git.py",
     "advanced_tools.py",
     "testing_tools.py",
     "intelligence_tools.py",
 ]
 
-for tool_name in TOOLS_REQUIRING_BACKEND:
-    tool_path = f"/home/userland/rann-agent/rann_agent/tools/{tool_name}"
-    with open(tool_path) as f:
-        content = f.read()
+# Local operator-facing helpers that are NOT reachable from the agent tool
+# registry: their commands only come from the local CLI user.
+NON_AGENT_MODULES = {"real_terminal.py"}
 
-    has_backend_import = "get_execution_backend" in content or "ExecutionBackend" in content
-    has_direct_subprocess = any(
-        p in content
-        for p in [
-            "os.system",
-            "os.popen",
-            "subprocess.Popen",
-            "subprocess.call",
-            "asyncio.create_subprocess_shell",
-        ]
-    )
 
-    if has_backend_import and not has_direct_subprocess:
-        print(f"  ✅ {tool_name}: Routes through ExecutionBackend")
-    elif has_direct_subprocess:
-        # Check if it's in a safe context
-        if "shell=True" in content and "cmd" in content:
-            print(f"  🔴 {tool_name}: HAS SHELL=True WITH ARBITRARY CMD")
-        else:
-            print(f"  ⚠️ {tool_name}: Has subprocess but may use backend")
-    else:
-        print(f"  ❓ {tool_name}: Cannot verify backend usage")
+def _iter_python_files(root: Path) -> list[Path]:
+    return sorted(root.rglob("*.py"))
 
-# ============================================================================
-# FINAL VERDICT
-# ============================================================================
 
-print("\n" + "=" * 80)
-print("FINAL VERDICT")
-print("=" * 80)
+def _parse(path: Path) -> ast.AST:
+    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
-if bypass_count == 0:
-    print("✅ ALL BYPASS DETECTED AND CLOSED")
-    print("✅ All agent-controlled execution routes through ExecutionBackend")
-    print("✅ No direct host subprocess for arbitrary commands")
-else:
-    print("🔴 BYPASS RISKS REMAIN")
-    print(f"   {bypass_count} bypass patterns still present")
 
-print("\n" + "=" * 80)
-print("SECURITY STATUS")
-print("=" * 80)
-print("EXECUTION_ARCHITECTURE: CODE_VERIFIED")
-print("  (All arbitrary execution paths route through ExecutionBackend)")
-print("EXECUTION_ISOLATION: NOT_RUN")
-print("  (Docker runtime unavailable - container tests cannot run)")
-print("OVERALL_PUBLIC_GATE: NOT_READY")
-print("  (Runtime isolation requires Docker for verification)")
+def _dotted_name(node: ast.AST) -> str | None:
+    """Return a dotted name for ast.Name / ast.Attribute / ast.Call chains."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _dotted_name(node.value)
+        return f"{base}.{node.attr}" if base else node.attr
+    if isinstance(node, ast.Call):
+        return _dotted_name(node.func)
+    return None
+
+
+def _rel(path: Path) -> str:
+    return str(path.relative_to(REPO_ROOT))
+
+
+@pytest.mark.security
+class TestNoShellExecutionSinks:
+    """No module in the package may spawn a shell with attacker-controlled input."""
+
+    def test_no_os_system_or_popen(self):
+        offenders: list[str] = []
+        for path in _iter_python_files(PACKAGE_ROOT):
+            for node in ast.walk(_parse(path)):
+                if isinstance(node, ast.Call) and _dotted_name(node.func) in {
+                    "os.system",
+                    "os.popen",
+                }:
+                    offenders.append(f"{_rel(path)}:{node.lineno}")
+        assert not offenders, f"os.system/os.popen calls found: {offenders}"
+
+    def test_no_shell_true_in_subprocess_calls(self):
+        offenders: list[str] = []
+        for path in _iter_python_files(PACKAGE_ROOT):
+            for node in ast.walk(_parse(path)):
+                if not isinstance(node, ast.Call):
+                    continue
+                for keyword in node.keywords:
+                    if (
+                        keyword.arg == "shell"
+                        and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is True
+                    ):
+                        offenders.append(f"{_rel(path)}:{node.lineno}")
+        assert not offenders, f"subprocess calls with shell=True found: {offenders}"
+
+    def test_no_asyncio_create_subprocess_shell(self):
+        offenders: list[str] = []
+        for path in _iter_python_files(PACKAGE_ROOT):
+            for node in ast.walk(_parse(path)):
+                if isinstance(node, ast.Call) and _dotted_name(node.func) in {
+                    "asyncio.create_subprocess_shell",
+                }:
+                    offenders.append(f"{_rel(path)}:{node.lineno}")
+        assert not offenders, f"create_subprocess_shell calls found: {offenders}"
+
+
+@pytest.mark.security
+class TestToolsRouteThroughExecutionBackend:
+    """Every agent tool that executes commands must use the execution backend."""
+
+    @pytest.mark.parametrize("filename", EXECUTION_TOOLS)
+    def test_tool_imports_execution_backend(self, filename):
+        path = TOOLS_DIR / filename
+        assert path.exists(), f"missing tool module: {filename}"
+
+        imported: set[str] = set()
+        for node in ast.walk(_parse(path)):
+            if isinstance(node, ast.ImportFrom) and node.module == "rann_agent.execution":
+                imported.update(alias.name for alias in node.names)
+
+        assert "get_execution_backend" in imported, (
+            f"{filename} does not import get_execution_backend from rann_agent.execution"
+        )
+
+    @pytest.mark.parametrize("filename", EXECUTION_TOOLS)
+    def test_tool_does_not_import_subprocess_or_os_exec(self, filename):
+        path = TOOLS_DIR / filename
+        for node in ast.walk(_parse(path)):
+            if isinstance(node, ast.Import):
+                names = {alias.name for alias in node.names}
+                assert "subprocess" not in names, f"{filename} imports subprocess directly"
+                assert "pty" not in names, f"{filename} imports pty directly"
+            elif isinstance(node, ast.ImportFrom):
+                assert node.module != "subprocess", f"{filename} imports from subprocess"
+                assert node.module != "pty", f"{filename} imports from pty"
+
+    def test_no_tool_module_bypasses_backend_with_subprocess(self):
+        """No agent tool (outside NON_AGENT_MODULES) may touch subprocess directly."""
+        offenders: list[str] = []
+        for path in _iter_python_files(TOOLS_DIR):
+            if path.name in NON_AGENT_MODULES:
+                continue
+            for node in ast.walk(_parse(path)):
+                if isinstance(node, ast.Import):
+                    if any(alias.name == "subprocess" for alias in node.names):
+                        offenders.append(f"{_rel(path)}:{node.lineno}")
+                elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+                    offenders.append(f"{_rel(path)}:{node.lineno}")
+        assert not offenders, f"agent tools importing subprocess directly: {offenders}"
+
+
+@pytest.mark.security
+class TestServerDerivedIdentity:
+    """Identity fields on execution jobs must come from the authenticated session."""
+
+    def test_terminal_tool_reads_user_from_session(self):
+        source = (TOOLS_DIR / "terminal.py").read_text(encoding="utf-8")
+        assert "get_current_user_id" in source
+        assert "rann_agent.auth.session" in source
+
+    def test_terminal_tool_does_not_take_user_id_from_tool_kwargs(self):
+        tree = _parse(TOOLS_DIR / "terminal.py")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _dotted_name(node.func) == "ExecutionJob":
+                for keyword in node.keywords:
+                    if keyword.arg == "user_id":
+                        assert not isinstance(keyword.value, ast.Subscript), (
+                            "user_id must not be read from a mapping/kwargs"
+                        )

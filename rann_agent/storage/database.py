@@ -3,6 +3,7 @@ SQLite-based persistent storage for RANN Agent.
 Extended with user authentication, sessions, and run ownership.
 """
 
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any, Optional
@@ -16,6 +17,13 @@ DB_PATH = Path.home() / ".rann-agent" / "rann.db"
 
 
 def get_db_path() -> Path:
+    """Return the database path (RANN_DB_PATH overrides the default)."""
+    override = os.environ.get("RANN_DB_PATH")
+    if override:
+        path = Path(override).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
     db_dir = Path.home() / ".rann-agent"
     db_dir.mkdir(parents=True, exist_ok=True)
     return db_dir / "rann.db"
@@ -31,6 +39,17 @@ class Database:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
         return cls._instance
+
+    @classmethod
+    def reset(cls) -> None:
+        """Drop the singleton and delete the database file (test helper)."""
+        instance = cls._instance
+        cls._instance = None
+        if instance is not None:
+            try:
+                Path(instance.db_path).unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def __init__(self) -> None:
         if self._initialized:

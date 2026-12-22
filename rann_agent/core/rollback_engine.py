@@ -20,12 +20,13 @@ import os
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from rann_agent.utils.datetime_compat import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 import structlog
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 logger = structlog.get_logger()
 
@@ -450,12 +451,13 @@ class RollbackEngine:
             step.status = RollbackStatus.SKIPPED
             return True
 
+        import shlex
         import subprocess
 
         logger.info("running_reverse_command", command=step.reverse_command, target=step.target)
         result = subprocess.run(
-            step.reverse_command,
-            shell=True,
+            shlex.split(step.reverse_command),
+            shell=False,
             capture_output=True,
             text=True,
             timeout=60,

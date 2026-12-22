@@ -59,6 +59,7 @@ class FileEntry:
 
 class FileContentRequest(BaseModel):
     """Request body for file write operations."""
+
     path: str
     content: str
 
@@ -215,7 +216,7 @@ async def write_file(
 
     path = file_data.path
     content = file_data.content
-    
+
     # Check content size
     content_size = len(content.encode("utf-8"))
     if content_size > MAX_FILE_SIZE_BYTES:

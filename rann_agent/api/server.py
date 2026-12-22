@@ -5,7 +5,7 @@ FastAPI server with WebSocket support
 from typing import Any
 
 import structlog
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Depends
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
@@ -21,24 +21,32 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Include routers with optional auth
-# Note: Auth router requires email-validator package
+# Include auth router (database-backed sessions, HTTP-only cookies)
 try:
+    from rann_agent.auth.router import AuthUser, require_auth
     from rann_agent.auth.router import router as auth_router
-    app.include_router(auth_router)
-except ImportError:
-    logger.warning("auth_router_not_included", reason="email-validator package not installed")
-    # Create stub for when auth is not available
-    class AuthUser:
-        """Stub user for when auth is not available"""
-        pass
-    # Stub require_auth that raises 503 if auth unavailable
-    def require_auth():
-        raise HTTPException(status_code=503, detail="Authentication system not available - install email-validator package")
 
-from rann_agent.api.projects import router as projects_router
+    app.include_router(auth_router)
+except ImportError as exc:  # pragma: no cover - only when optional auth deps are missing
+    logger.warning("auth_router_not_included", reason=str(exc))
+
+    class AuthUser:  # type: ignore[no-redef]
+        """Stub user for when auth is not available."""
+
+        id: str = ""
+        email: str = ""
+        role: str = "anonymous"
+
+    async def require_auth() -> AuthUser:  # type: ignore[no-redef]
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication system not available",
+        )
+
+
 from rann_agent.api.agent_sessions import router as agent_sessions_router
 from rann_agent.api.files import router as files_router
+from rann_agent.api.projects import router as projects_router
 from rann_agent.api.terminal_sessions import router as terminal_router
 from rann_agent.web.websocket_terminal import router as websocket_router
 
@@ -54,15 +62,20 @@ config = Config.load()
 
 # JWT Secret Validation - reject insecure defaults in production
 import os
+
 _is_production = os.getenv("ENVIRONMENT", "").lower() == "production"
 _jwt_secret = os.getenv("JWT_SECRET", "your-jwt-secret-change-in-production")
 if _is_production:
     if not _jwt_secret or _jwt_secret.startswith("your-") or _jwt_secret == "change-me":
-        logger.warning("INSECURE_JWT_SECRET", 
-            message="JWT_SECRET uses default/weak value in production - this is insecure")
+        logger.warning(
+            "INSECURE_JWT_SECRET",
+            message="JWT_SECRET uses default/weak value in production - this is insecure",
+        )
 elif _jwt_secret == "your-jwt-secret-change-in-production":
-    logger.warning("JWT_SECRET_DEFAULT", 
-        message="Using default JWT secret - set JWT_SECRET environment variable")
+    logger.warning(
+        "JWT_SECRET_DEFAULT",
+        message="Using default JWT secret - set JWT_SECRET environment variable",
+    )
 
 # CORS - Production-safe defaults
 if config.api.cors.get("enabled", True):
@@ -71,7 +84,7 @@ if config.api.cors.get("enabled", True):
     if not _cors_origins:
         # Fallback for development - use specific localhost URLs, not wildcard
         _cors_origins = ["http://localhost:3000", "http://localhost:8000"]
-    
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_cors_origins,
@@ -123,23 +136,24 @@ async def root():
 @app.post("/api/execute", response_model=TaskResponse)
 async def execute_task(request: TaskRequest):
     """Execute a task
-    
+
     Modes (in order of precedence):
     1. dry_run=True: Public offline validation (no LLM, no tools)
     2. conversation_only=True (default): Text-only chat (calls LLM, returns text, NO tools)
     3. conversation_only=False + execute_tools=True: Full execution (REQUIRES AUTHORIZATION - DISABLED)
-    
+
     Default behavior is SAFE: conversation_only=True prevents all tool execution.
     Full tool execution is disabled without proper authentication setup.
     """
-    
+
     try:
         # Dry-run mode: public validation WITHOUT auth
         # This is safe because no LLM or tools are invoked
         if request.dry_run:
             import uuid
+
             session_id = f"dry_run_{uuid.uuid4().hex[:8]}"
-            
+
             # Offline plan generation - no LLM call, no tool execution
             plan = {
                 "goal": request.goal,
@@ -157,7 +171,7 @@ async def execute_task(request: TaskRequest):
                 "simulated": True,
                 "note": "Dry-run structural plan - no operations performed",
             }
-            
+
             return TaskResponse(
                 session_id=session_id,
                 success=True,
@@ -177,18 +191,20 @@ async def execute_task(request: TaskRequest):
             )
             agent.session_id = agent._generate_session_id()
             agent.context.add_user_message(request.goal, request.context)
-            
+
             try:
                 messages = agent.context.get_messages()
                 response = await agent.llm.complete(messages)
                 content = response.get("content", "")
                 tool_calls = response.get("tool_calls", [])
-                
+
                 return TaskResponse(
                     session_id=agent.session_id,
                     success=True,
                     output=content or "No response from LLM",
-                    error=None if not tool_calls else f"LLM requested {len(tool_calls)} tool calls (not executed in conversation mode)",
+                    error=None
+                    if not tool_calls
+                    else f"LLM requested {len(tool_calls)} tool calls (not executed in conversation mode)",
                     metadata={
                         "mode": "conversation_only",
                         "llm_response": content,
@@ -214,9 +230,9 @@ async def execute_task(request: TaskRequest):
                 # Currently blocks all full execution without auth (safe default)
                 raise HTTPException(
                     status_code=403,
-                    detail="Full tool execution is disabled. Use conversation_only mode for text-only interaction."
+                    detail="Full tool execution is disabled. Use conversation_only mode for text-only interaction.",
                 )
-            
+
             # conversation_only=False but execute_tools=False -> treat as conversation
             # Create agent with tools disabled as safety measure
             agent = Agent(
@@ -227,18 +243,20 @@ async def execute_task(request: TaskRequest):
             )
             agent.session_id = agent._generate_session_id()
             agent.context.add_user_message(request.goal, request.context)
-            
+
             try:
                 messages = agent.context.get_messages()
                 response = await agent.llm.complete(messages)
                 content = response.get("content", "")
                 tool_calls = response.get("tool_calls", [])
-                
+
                 return TaskResponse(
                     session_id=agent.session_id,
                     success=True,
                     output=content or "No response from LLM",
-                    error=None if not tool_calls else f"LLM requested {len(tool_calls)} tool calls (not executed)",
+                    error=None
+                    if not tool_calls
+                    else f"LLM requested {len(tool_calls)} tool calls (not executed)",
                     metadata={
                         "mode": "text_only",
                         "llm_response": content,
@@ -323,7 +341,7 @@ async def stream_task(websocket: WebSocket):
 @app.get("/api/agents")
 async def list_agents(user: AuthUser = Depends(require_auth)):
     """List active agents for the authenticated user.
-    
+
     SECURITY: Only returns sessions owned by the authenticated user.
     Endpoint requires valid authentication.
     """
@@ -331,10 +349,11 @@ async def list_agents(user: AuthUser = Depends(require_auth)):
     user_sessions = [
         {"session_id": sid, "status": "active"}
         for sid, agent in active_agents.items()
-        if hasattr(agent, 'context') and agent.context and 
-           getattr(agent.context, 'user_id', None) == user.id
+        if hasattr(agent, "context")
+        and agent.context
+        and getattr(agent.context, "user_id", None) == user.id
     ]
-    
+
     return {
         "count": len(user_sessions),
         "agents": user_sessions,

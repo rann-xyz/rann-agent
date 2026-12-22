@@ -5,11 +5,12 @@ As required by MASTER PROMPT Section 20.
 
 import uuid
 from dataclasses import dataclass
-from rann_agent.utils.datetime_compat import UTC, datetime
 from enum import Enum
 from typing import Optional
 
 import structlog
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 logger = structlog.get_logger()
 

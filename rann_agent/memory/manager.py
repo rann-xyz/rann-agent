@@ -17,8 +17,9 @@ class MemoryManager:
     Manages persistent memory across sessions
     """
 
-    def __init__(self, config):
+    def __init__(self, config, user_id: str | None = None):
         self.config = config
+        self.user_id = user_id  # scope memory to the authenticated user
 
         # Setup database
         db_path = Path(config.database_url.replace("sqlite:///", "")).expanduser()
@@ -35,12 +36,18 @@ class MemoryManager:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY,
+                    user_id TEXT,
                     goal TEXT,
                     result TEXT,
                     turns INTEGER,
                     timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            # Migration for databases created before user scoping
+            try:
+                conn.execute("ALTER TABLE sessions ADD COLUMN user_id TEXT")
+            except sqlite3.OperationalError:
+                pass
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS error_resolutions (
@@ -69,8 +76,8 @@ class MemoryManager:
         try:
             with sqlite3.connect(self.db_path) as conn:
                 conn.execute(
-                    "INSERT OR REPLACE INTO sessions (id, goal, result, turns) VALUES (?, ?, ?, ?)",
-                    (session_id, goal, json.dumps(result), turns),
+                    "INSERT OR REPLACE INTO sessions (id, user_id, goal, result, turns) VALUES (?, ?, ?, ?, ?)",
+                    (session_id, self.user_id, goal, json.dumps(result), turns),
                 )
                 conn.commit()
 
@@ -90,15 +97,16 @@ class MemoryManager:
                     """
                     SELECT id, goal, result
                     FROM sessions
-                    WHERE """
+                    WHERE user_id IS ?
+                    AND ("""
                     + " OR ".join(["LOWER(goal) LIKE ?" for _ in keywords])
-                    + """
+                    + """)
                     ORDER BY timestamp DESC
                     LIMIT ?
                 """
                 )
 
-                params = [f"%{kw}%" for kw in keywords] + [limit]
+                params = [self.user_id, *[f"%{kw}%" for kw in keywords], limit]
                 cursor = conn.execute(query, params)
                 rows = cursor.fetchall()
 

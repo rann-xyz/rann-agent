@@ -25,7 +25,7 @@ pip install pytest httpx
 python -c "from rann_agent.storage.database import Database; d = Database()"
 
 # 3. Run backend
-uvicorn web.app:app --port 8000
+uvicorn rann_agent.web.app:app --port 8000
 
 # 4. Run tests
 ./scripts/validate.sh

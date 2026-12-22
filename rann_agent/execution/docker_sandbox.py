@@ -15,6 +15,7 @@ import asyncio
 import os
 import shutil
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -89,7 +90,10 @@ class DockerSandboxConfig:
     max_output_bytes: int = int(os.environ.get("SANDBOX_MAX_OUTPUT_BYTES", "1048576"))
     network_mode: str = os.environ.get("SANDBOX_NETWORK_MODE", "none")
     workspace_root: Path = Path(
-        os.environ.get("SANDBOX_WORKSPACE_ROOT", "/var/lib/rann/workspaces")
+        os.environ.get(
+            "SANDBOX_WORKSPACE_ROOT",
+            str(Path.home() / ".rann-agent" / "workspaces"),
+        )
     )
 
     def to_docker_config(self, workspace_path: Path) -> dict:
@@ -220,6 +224,22 @@ class DockerSandboxProvider:
 
         return sandbox
 
+    async def ensure_running(self, project_id: str) -> Sandbox:
+        """Return a running sandbox for the project, creating/starting it if needed."""
+        sandbox = self._sandboxes.get(project_id)
+        if sandbox is None:
+            sandbox = await self.create(project_id)
+
+        if sandbox.status in (SandboxStatus.CREATED, SandboxStatus.STOPPED):
+            sandbox = await self.start(project_id)
+
+        if sandbox.status != SandboxStatus.RUNNING:
+            raise RuntimeError(
+                f"Sandbox for project {project_id} is not running (status={sandbox.status.value})"
+            )
+
+        return sandbox
+
     async def stop(self, project_id: str) -> Sandbox:
         """Stop a sandbox container."""
         sandbox = self._sandboxes.get(project_id)
@@ -342,7 +362,7 @@ class DockerSandboxProvider:
         project_id: str,
         command: str,
         timeout: int | None = None,
-        on_output: callable | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> ExecutionResult:
         """Stream command execution output."""
         sandbox = self._sandboxes.get(project_id)

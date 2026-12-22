@@ -1,118 +1,65 @@
-# RANN Security Status
+# RANN Security Model
 
-**Repository Security Status: Architecture-Verified, Runtime-Pending**
+This document describes what the code actually enforces. Anything not listed
+here should be treated as unimplemented.
 
----
+## Status
 
-## Current Status
+| Area | Status | Notes |
+|------|--------|-------|
+| Authentication | Implemented | Cookie sessions, PBKDF2-HMAC-SHA256 (600k), one active session per user |
+| Authorization | Implemented | Every project-scoped endpoint verifies ownership |
+| Execution isolation | Implemented, runtime-unverified | Container backend is the default and fails closed; Docker runtime tests are skipped when no Docker daemon is available |
+| Workspace isolation | Implemented | Tools are scoped to the project workspace (`RANN_WORKSPACE_ROOT`) |
+| SSRF protection | Implemented | `web_extract` refuses loopback/private/link-local URLs |
+| CSRF | Partial | Cookie is `SameSite=Lax`; there is no CSRF token header check |
 
-```
-EXECUTION_ARCHITECTURE: CODE-VERIFIED ✅
-EXECUTION_ISOLATION: NOT_VERIFIED ⚠️
-OVERALL_PUBLIC_GATE: NOT_READY ⚠️
-```
+## Authentication
 
----
+- Passwords: PBKDF2-HMAC-SHA256, 600,000 iterations, 32-byte salt.
+- Sessions: random 256-bit session id in an `HttpOnly`, `SameSite=Lax` cookie
+  (`Secure` by default; set `ENVIRONMENT=development` for plain HTTP).
+- Session expiry is checked on every request; revoked sessions and disabled
+  accounts are rejected.
+- Login and registration are rate limited per client IP (in-memory).
 
-## Execution Architecture - CODE-VERIFIED
+## Authorization
 
-### All Agent-Controlled Execution Routes Through ExecutionBackend
+- Project, file, terminal-session and agent-session endpoints all verify that
+  the project belongs to the authenticated user (404 for unknown projects,
+  403 for other users' projects).
+- User identity is always derived from the session cookie. `X-User-ID` headers
+  and body fields are ignored.
 
-| Tool | Input Source | Execution Path |
-|------|--------------|----------------|
-| terminal.py | Agent command | Backend → Container |
-| code_exec.py | Agent code | Backend → Container |
-| DockerTool | Agent container/image/cmd | Backend → Container |
-| KubernetesTool | Agent resource/namespace | Backend → Container |
-| TestRunnerTool | Agent path/options | Backend → Container |
-| BenchmarkTool | Agent target | Backend → Container |
-| ProfilerTool | Agent target | Backend → Container |
-| SecurityScannerTool | Agent path | Backend → Container |
-| GitTool | Agent files/message/branch | Backend → Container |
+## Execution
 
-### Security Controls - Implemented
+All agent-controlled command execution goes through `rann_agent.execution`:
 
-| Control | Implementation |
-|---------|----------------|
-| ContainerExecutionBackend | ✅ Fail-closed when Docker unavailable |
-| LocalExecutionBackend | ✅ DEVELOPMENT_ONLY = True |
-| Environment isolation | ✅ Allowlist, no os.environ.copy() |
-| User identity | ✅ From authenticated session |
-| Workspace identity | ✅ Server-generated UUIDs |
-| Non-root | ✅ --user 1000:1000 |
-| Capability drop | ✅ --cap-drop ALL |
-| Privilege escalation | ✅ --security-opt no-new-privileges |
-| Filesystem | ✅ --read-only with workspace mount |
-| Network | ✅ --network none by default |
-| Resource limits | ✅ Memory, CPU, PID limits configured |
-| Timeout | ✅ Configurable per job |
-| Cancellation | ✅ Process tree termination |
+| `RANN_EXECUTION_BACKEND` | Backend | Isolation |
+|---|---|---|
+| `container` (default) | `ContainerExecutionBackend` | Docker: `--cap-drop ALL`, `--no-new-privileges`, `--read-only`, `--user 1000:1000`, `--network none`, memory/CPU/PID limits, env allowlist |
+| `fake_container` | `FakeContainerBackend` | **Development only** - host subprocess, not a sandbox |
+| `local` | `LocalExecutionBackend` | **Development only** - host subprocess, least isolation |
 
----
+- The default is `container`. If Docker is unavailable the backend raises
+  `RuntimeError("FAIL CLOSED ...")` instead of silently running commands on the host.
+- Unknown values of `RANN_EXECUTION_BACKEND` raise `ValueError` (no silent downgrade).
+- The container mounts only the project workspace at `/workspace`; the Docker
+  socket is never mounted.
+- Jobs are bound to the project workspace; strings are split with `shlex` and
+  executed without a shell.
 
-## Execution Isolation - NOT_VERIFIED
+### Runtime verification
 
-**Docker Runtime: NOT AVAILABLE**
-
-Container-based security tests cannot execute in current environment.
-
-### Tests Required for Runtime Verification
-
-1. **Container Execution** - Job runs in container, not host
-2. **Non-root** - `id -u` ≠ 0 in container
-3. **Network Isolation** - Outbound blocked when `network_allowed=False`
-4. **Secret Isolation** - Server secrets not visible in container
-5. **Filesystem Isolation** - Container cannot access host filesystem
-6. **Cross-user Isolation** - User A cannot access User B's workspace
-7. **Resource Limits** - Memory/CPU/PID limits enforced at runtime
-8. **Timeout** - Infinite processes killed
-9. **Cancellation** - Process tree terminated
-10. **Container Cleanup** - No orphan containers
-
----
-
-## Bypass Path Audit - ALL CLOSED ✅
-
-**BEFORE (Vulnerabilities):**
-- terminal.py → `asyncio.create_subprocess_shell` direct
-- code_exec.py → `subprocess.run` direct
-- DockerTool → `shell=True` with agent input
-- KubernetesTool → `shell=True` with agent input
-- TestRunnerTool → `subprocess.run` with agent input
-- BenchmarkTool → `shell=True` with agent input
-- ProfilerTool → `shell=True` with agent input
-- SecurityScannerTool → `shell=True` with agent input
-- GitTool → `shell=True` with agent input
-
-**RESULT:**
-✅ All agent-controlled execution paths route through ExecutionBackend
-✅ Zero arbitrary subprocess bypasses remain
-✅ Static audit complete
-
----
-
-## Integration Tests
-
-Available in `tests/security/` with pytest markers:
+`tests/security/test_execution_isolation.py` contains container integration
+tests. They are skipped automatically when no Docker daemon is reachable.
 
 ```bash
-# Static/CODE-VERIFIED tests
 pytest tests/security/ -v
-
-# Runtime/RUNTIME-VERIFIED tests (requires Docker)
-pytest tests/security/ -v -m integration
 ```
 
-**Note:** Integration tests will be skipped if Docker is unavailable.
+## Known limitations
 
----
-
-## Git Status
-
-| Item | Status |
-|------|--------|
-| COMMIT | 8f1f5d2 (docs: update security status documentation) |
-| BRANCH | main |
-| PUSH | ✅ SUCCESS |
-| HEAD == ORIGIN/MAIN | ✅ TRUE |
-| WORKING TREE | ✅ CLEAN |
+- In-memory rate limiting is per-process (use a shared store for multi-worker deployments).
+- No CSRF token check; state-changing requests rely on `SameSite=Lax` cookies.
+- Terminal WebSocket and agent WebSocket require Docker sandbox containers.

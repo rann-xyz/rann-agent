@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import sys
 from dataclasses import dataclass, field
-from rann_agent.utils.datetime_compat import UTC, datetime
 
 import structlog
 from rich.console import Console
@@ -16,6 +15,7 @@ from rich.panel import Panel
 
 from rann_agent.core.agent import Agent
 from rann_agent.core.config import Config
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 logger = structlog.get_logger()
 

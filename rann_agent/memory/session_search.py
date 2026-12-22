@@ -5,8 +5,9 @@ Search past conversations with FTS5 full-text search.
 
 import json
 import sqlite3
-from rann_agent.utils.datetime_compat import UTC, datetime
 from typing import Any
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 
 class SessionSearch:

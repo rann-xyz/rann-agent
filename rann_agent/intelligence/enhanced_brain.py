@@ -9,9 +9,10 @@ This module provides the cognitive layer for RANN Agent:
 """
 
 from dataclasses import dataclass, field
-from rann_agent.utils.datetime_compat import UTC, datetime
 from enum import Enum
 from typing import Any
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 
 class ThoughtPhase(Enum):

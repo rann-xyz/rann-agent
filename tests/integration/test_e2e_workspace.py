@@ -22,11 +22,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 import pytest
 from fastapi.testclient import TestClient
-from rann_agent.web.app import app
 
 from rann_agent.core.config import Config
 from rann_agent.core.runtime import RuntimeAgent
 from rann_agent.tools.registry import ToolRegistry
+from rann_agent.web.app import app
 
 
 @pytest.fixture

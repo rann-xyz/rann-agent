@@ -7,11 +7,12 @@ Persists project context across sessions.
 import json
 import sqlite3
 from dataclasses import dataclass, field
-from rann_agent.utils.datetime_compat import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import structlog
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 logger = structlog.get_logger()
 

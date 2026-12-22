@@ -3,6 +3,7 @@ Core Agent Implementation
 """
 
 import asyncio
+import copy
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -42,14 +43,14 @@ class Agent:
             tools: List of tool names to enable
             memory: Enable persistent memory
         """
-        self.config = config or Config.load()
+        self.config = copy.deepcopy(config) if config is not None else Config.load()
 
         # Override config with params
         if provider:
             self.config.agent.llm.provider = provider
         if model:
             self.config.agent.llm.model = model
-        if tools:
+        if tools is not None:
             self.config.tools.enabled = tools
 
         # Initialize components
@@ -342,6 +343,7 @@ Respond concisely in JSON format as an array of objects."""
     def _generate_session_id(self) -> str:
         """Generate unique session ID"""
         import uuid
+
         from rann_agent.utils.datetime_compat import UTC, datetime
 
         timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
@@ -373,8 +375,6 @@ Respond concisely in JSON format as an array of objects."""
         """
         self.session_id = self._generate_session_id()
         self.context.add_user_message(goal, context)
-
-        messages = self.context.get_messages()
 
         # Build plan without calling LLM - analyze goal locally
         plan = {

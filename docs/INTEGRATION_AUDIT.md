@@ -232,7 +232,7 @@ Reason: Docker runtime validation has not been performed.
 
 ```bash
 # Backend
-uvicorn web.app:app --reload --port 8000
+uvicorn rann_agent.web.app:app --reload --port 8000
 
 # Frontend
 cd frontend
@@ -244,7 +244,7 @@ npm run dev
 
 ```bash
 # Backend
-uvicorn web.app:app --host 0.0.0.0 --port 8000
+uvicorn rann_agent.web.app:app --host 0.0.0.0 --port 8000
 
 # Frontend
 cd frontend

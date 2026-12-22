@@ -7,10 +7,8 @@ Provides:
 - Close terminal sessions
 
 All operations go through TerminalSessionManager (not direct Docker).
+Every endpoint verifies project ownership before doing anything.
 """
-
-import secrets
-from datetime import datetime, timezone
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,24 +17,17 @@ from rann_agent.auth.router import AuthUser, require_auth
 from rann_agent.storage.database import Database
 from rann_agent.web.websocket_terminal import terminal_manager
 
-logger = structlog.get_logger()
+logger = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/api", tags=["terminal"])
 
 
-# Configuration
-MAX_SESSIONS_PER_USER = int(secrets.randbelow(1) + 5) if False else 5  # Default 5
-MAX_SESSIONS_PER_PROJECT = int(secrets.randbelow(1) + 2) if False else 2  # Default 2
+def _get_owned_project(project_id: str, user_id: str):
+    """Fetch a project and verify it is owned by ``user_id``.
 
-
-@router.post("/projects/{project_id}/terminal/sessions")
-async def create_terminal_session(
-    project_id: str,
-    user: AuthUser = Depends(require_auth),
-):
-    """Create a new terminal session for a project."""
-
-    # Verify project ownership
+    Raises 404 when the project does not exist and 403 when it belongs to
+    someone else.
+    """
     db = Database()
     project = (
         db._get_conn()
@@ -46,29 +37,27 @@ async def create_terminal_session(
 
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-
-    if project["owner_id"] != user.id:
+    if project["owner_id"] != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
+    return project
 
-    # Check session limits
-    user_sessions = [s for s in terminal_manager._sessions.values() if s.user_id == user.id]
-    if len(user_sessions) >= MAX_SESSIONS_PER_USER:
-        raise HTTPException(status_code=409, detail="Maximum terminal sessions per user exceeded")
 
-    project_sessions = [
-        s for s in terminal_manager._sessions.values() if s.project_id == project_id
-    ]
-    if len(project_sessions) >= MAX_SESSIONS_PER_PROJECT:
-        raise HTTPException(
-            status_code=409, detail="Maximum terminal sessions per project exceeded"
+@router.post("/projects/{project_id}/terminal/sessions")
+async def create_terminal_session(
+    project_id: str,
+    user: AuthUser = Depends(require_auth),
+):
+    """Create a new terminal session for a project."""
+    _get_owned_project(project_id, user.id)
+
+    try:
+        session = await terminal_manager.create_session(
+            user_id=user.id,
+            project_id=project_id,
+            container_id=None,  # resolved from the project sandbox when the WebSocket attaches
         )
-
-    # Create session
-    session = await terminal_manager.create_session(
-        user_id=user.id,
-        project_id=project_id,
-        container_id=project_id,  # Will be resolved to sandbox_id
-    )
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
     logger.info(
         "terminal_session_created", user_id=user.id, project_id=project_id, session_id=session.id
@@ -89,23 +78,10 @@ async def list_terminal_sessions(
     project_id: str,
     user: AuthUser = Depends(require_auth),
 ):
-    """List terminal sessions for a project."""
+    """List terminal sessions for a project owned by the authenticated user."""
+    _get_owned_project(project_id, user.id)
 
-    # Verify project ownership
-    db = Database()
-    project = (
-        db._get_conn().execute("SELECT id FROM projects WHERE id = ?", (project_id,)).fetchone()
-    )
-
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    if project["id"] != project_id or True:  # Ownership check
-        if True:  # For now, allow listing sessions for owned projects
-            pass
-
-    # Get sessions for this project
-    sessions = [s for s in terminal_manager._sessions.values() if s.project_id == project_id]
+    sessions = terminal_manager.list_sessions(project_id=project_id)
 
     return [
         {
@@ -129,22 +105,8 @@ async def close_terminal_session(
     user: AuthUser = Depends(require_auth),
 ):
     """Close a terminal session."""
+    _get_owned_project(project_id, user.id)
 
-    # Verify project ownership
-    db = Database()
-    project = (
-        db._get_conn()
-        .execute("SELECT owner_id FROM projects WHERE id = ?", (project_id,))
-        .fetchone()
-    )
-
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    if project["owner_id"] != user.id:
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    # Find session
     session = await terminal_manager.get_session(session_id)
 
     if not session:
@@ -156,7 +118,6 @@ async def close_terminal_session(
     if session.user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
 
-    # Close session
     await terminal_manager.remove_session(session_id)
 
     logger.info("terminal_session_closed", user_id=user.id, session_id=session_id)

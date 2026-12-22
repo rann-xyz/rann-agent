@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from rann_agent.utils.datetime_compat import UTC, datetime
 from pathlib import Path
 
 import structlog
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 logger = structlog.get_logger()
 

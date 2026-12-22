@@ -245,9 +245,12 @@ class VerificationChecks:
 
         async def verify():
             try:
+                import shlex
+
+                argv = shlex.split(command) if isinstance(command, str) else list(command)
                 result = subprocess.run(
-                    command,
-                    shell=True,
+                    argv,
+                    shell=False,
                     cwd=cwd,
                     capture_output=True,
                     text=True,
@@ -300,8 +303,8 @@ class VerificationChecks:
         async def verify():
             try:
                 result = subprocess.run(
-                    "git status --porcelain",
-                    shell=True,
+                    ["git", "status", "--porcelain"],
+                    shell=False,
                     cwd=repo_path,
                     capture_output=True,
                     text=True,

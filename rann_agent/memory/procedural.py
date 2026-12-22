@@ -8,9 +8,10 @@ As required by MASTER PROMPT Section 26.
 import json
 import os
 from dataclasses import dataclass, field
-from rann_agent.utils.datetime_compat import UTC, datetime
 
 import structlog
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 logger = structlog.get_logger()
 

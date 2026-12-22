@@ -5,6 +5,7 @@ SECURITY: All git commands route through ExecutionBackend, not direct shell exec
 """
 
 import uuid
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -35,8 +36,12 @@ class GitTool(Tool):
         "workdir": {"type": "string", "default": "."},
     }
 
-    def __init__(self, config):
+    def __init__(self, config, workspace_root=None, user_id: str | None = None):
         self.config = config
+        self.workspace_root = (
+            Path(workspace_root).expanduser().resolve() if workspace_root else Path.cwd()
+        )
+        self.user_id = user_id
 
     def _build_safe_command(
         self, action: str, files: list, message: str, branch: str | None
@@ -125,10 +130,11 @@ class GitTool(Tool):
 
         job = ExecutionJob(
             job_id=job_id,
-            user_id=kwargs.get("user_id", "system"),
+            user_id=self.user_id or "system",  # server-derived identity (never tool kwargs)
             run_id=run_id,
-            command=" ".join(cmd_list),  # Backend executes with proper isolation
+            command=cmd_list,  # argv list: backend executes with no shell
             policy=policy,
+            workspace_path=str(self.workspace_root),
         )
 
         try:

@@ -5,7 +5,6 @@ These complement the core commands in rann.py.
 
 import asyncio
 import json
-from rann_agent.utils.datetime_compat import UTC, datetime
 from pathlib import Path
 
 import click
@@ -14,6 +13,7 @@ from rann_agent.core.budget import Budget
 from rann_agent.core.config import Config
 from rann_agent.core.runtime import RuntimeAgent
 from rann_agent.storage.database import Database
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 # =============================================================================
 # SHELL — Interactive chat mode

@@ -231,20 +231,30 @@ class FilesystemEngine:
         return [str(m) for m in matches]
 
     def safe_search(self, path: str, pattern: str) -> list[str]:
-        """Search for pattern in files."""
-        import subprocess
-
+        """Search for pattern in files (pure Python, no shell)."""
         canonical = _canonicalize(path, self.workspace_root)
 
         if not os.path.isdir(canonical):
             raise NotADirectoryError(f"Not a directory: {canonical}")
 
-        result = subprocess.run(
-            ["grep", "-r", "-n", pattern, canonical],
-            capture_output=True,
-            text=True,
-            cwd=canonical,
-        )
+        try:
+            regex = re.compile(pattern)
+        except re.error:
+            regex = re.compile(re.escape(pattern))
 
-        lines = result.stdout.strip().split("\n") if result.stdout.strip() else []
-        return [l for l in lines if l]
+        results: list[str] = []
+        for root, dirs, files in os.walk(canonical):
+            dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "__pycache__", ".venv"}]
+            for name in files:
+                file_path = os.path.join(root, name)
+                try:
+                    if os.path.getsize(file_path) > 2 * 1024 * 1024:
+                        continue
+                    with open(file_path, encoding="utf-8", errors="ignore") as fh:
+                        for lineno, line in enumerate(fh, 1):
+                            if regex.search(line):
+                                results.append(f"{file_path}:{lineno}:{line.rstrip()}")
+                except OSError:
+                    continue
+
+        return results

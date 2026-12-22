@@ -10,6 +10,8 @@ Tests cover:
 """
 
 import os
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -19,6 +21,28 @@ from rann_agent.execution.docker_sandbox import (
     DockerSandboxConfig,
     DockerSandboxProvider,
     SandboxStatus,
+)
+
+
+def _docker_daemon_available() -> bool:
+    """Return True only when the Docker CLI exists and the daemon is reachable."""
+    if shutil.which("docker") is None:
+        return False
+    try:
+        result = subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Version}}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return result.returncode == 0 and bool(result.stdout.strip())
+    except Exception:
+        return False
+
+
+requires_docker = pytest.mark.skipif(
+    os.environ.get("SANDBOX_SKIP_DOCKER_TESTS") == "true" or not _docker_daemon_available(),
+    reason="Docker daemon not available",
 )
 
 
@@ -53,20 +77,14 @@ def provider(config):
 class TestSandboxLifecycle:
     """Test sandbox creation and lifecycle."""
 
-    @pytest.mark.skipif(
-        os.environ.get("SANDBOX_SKIP_DOCKER_TESTS") == "true",
-        reason="Docker tests disabled",
-    )
+    @requires_docker
     async def test_create_sandbox(self, provider):
         """Should create sandbox for a project."""
         sandbox = await provider.create("test-project-1")
         assert sandbox.project_id == "test-project-1"
         assert sandbox.status == SandboxStatus.CREATED
 
-    @pytest.mark.skipif(
-        os.environ.get("SANDBOX_SKIP_DOCKER_TESTS") == "true",
-        reason="Docker tests disabled",
-    )
+    @requires_docker
     async def test_start_stop_sandbox(self, provider):
         """Should start and stop sandbox."""
         await provider.create("test-project-2")
@@ -76,10 +94,7 @@ class TestSandboxLifecycle:
         sandbox = await provider.stop("test-project-2")
         assert sandbox.status == SandboxStatus.STOPPED
 
-    @pytest.mark.skipif(
-        os.environ.get("SANDBOX_SKIP_DOCKER_TESTS") == "true",
-        reason="Docker tests disabled",
-    )
+    @requires_docker
     async def test_destroy_sandbox(self, provider):
         """Should destroy sandbox completely."""
         await provider.create("test-project-3")
@@ -92,10 +107,7 @@ class TestSandboxLifecycle:
 class TestSandboxExecution:
     """Test command execution in sandbox."""
 
-    @pytest.mark.skipif(
-        os.environ.get("SANDBOX_SKIP_DOCKER_TESTS") == "true",
-        reason="Docker tests disabled",
-    )
+    @requires_docker
     async def test_execute_command(self, provider):
         """Should execute command in sandbox."""
         await provider.create("test-project-4")
@@ -105,10 +117,7 @@ class TestSandboxExecution:
         assert result.success
         assert "hello" in result.stdout
 
-    @pytest.mark.skipif(
-        os.environ.get("SANDBOX_SKIP_DOCKER_TESTS") == "true",
-        reason="Docker tests disabled",
-    )
+    @requires_docker
     async def test_execute_not_running(self, provider):
         """Should fail if sandbox not running."""
         await provider.create("test-project-5")
@@ -120,10 +129,7 @@ class TestSandboxExecution:
 class TestSandboxFileOperations:
     """Test file operations in sandbox."""
 
-    @pytest.mark.skipif(
-        os.environ.get("SANDBOX_SKIP_DOCKER_TESTS") == "true",
-        reason="Docker tests disabled",
-    )
+    @requires_docker
     async def test_write_read_file(self, provider):
         """Should write and read file."""
         await provider.create("test-project-6")
@@ -135,10 +141,7 @@ class TestSandboxFileOperations:
         read_content = await provider.read_file("test-project-6", "test.txt")
         assert read_content == content
 
-    @pytest.mark.skipif(
-        os.environ.get("SANDBOX_SKIP_DOCKER_TESTS") == "true",
-        reason="Docker tests disabled",
-    )
+    @requires_docker
     async def test_list_files(self, provider):
         """Should list files in workspace."""
         await provider.create("test-project-7")

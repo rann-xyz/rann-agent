@@ -2,6 +2,7 @@
 File operation tools - PATCHED FOR WORKSPACE ISOLATION
 """
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -212,32 +213,51 @@ class FileSearchTool(Tool):
             # Validate search path stays within workspace
             search_path = self.guard.validate_path(path)
 
-            import subprocess
+            if not search_path.exists():
+                return ToolResult(
+                    tool=self.name, success=False, error=f"Path not found: {path}"
+                ).to_dict()
 
-            # Use find/grep with validated path only
+            matches: list[str] = []
+            excluded_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv"}
+
             if target == "files":
-                cmd = ["find", str(search_path), "-name", f"*{pattern}*", "-type", "f"]
+                for candidate in sorted(search_path.rglob("*")):
+                    if not candidate.is_file():
+                        continue
+                    if excluded_dirs.intersection(candidate.parts):
+                        continue
+                    if pattern in candidate.name:
+                        matches.append(str(candidate))
+                        if len(matches) >= limit:
+                            break
             else:
-                # Escape pattern for grep safety
-                import shlex
+                try:
+                    regex = re.compile(pattern)
+                except re.error:
+                    regex = re.compile(re.escape(pattern))
 
-                safe_pattern = shlex.quote(pattern)
-                cmd = ["grep", "-r", "-l", safe_pattern, str(search_path)]
-
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-
-            paths = result.stdout.strip().split("\n") if result.stdout.strip() else []
+                for candidate in sorted(search_path.rglob("*")):
+                    if not candidate.is_file():
+                        continue
+                    if excluded_dirs.intersection(candidate.parts):
+                        continue
+                    try:
+                        if candidate.stat().st_size > 2 * 1024 * 1024:
+                            continue
+                        text = candidate.read_text(encoding="utf-8", errors="ignore")
+                    except OSError:
+                        continue
+                    if regex.search(text):
+                        matches.append(str(candidate))
+                        if len(matches) >= limit:
+                            break
 
             return ToolResult(
                 tool=self.name,
                 success=True,
-                output="\n".join(paths[:limit]),
-                metadata={"pattern": pattern, "target": target, "count": len(paths[:limit])},
+                output="\n".join(matches[:limit]),
+                metadata={"pattern": pattern, "target": target, "count": len(matches[:limit])},
             ).to_dict()
 
         except ValueError as e:

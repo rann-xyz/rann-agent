@@ -3,8 +3,9 @@ Skill curator - autonomous skill creation and improvement.
 Agent creates skills from experience and improves them during use.
 """
 
-from rann_agent.utils.datetime_compat import UTC, datetime
 from typing import Any
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 
 class SkillCurator:

@@ -11,10 +11,41 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+# Hermetic test environment: temp HOME, throw-away SQLite DB, relaxed cookies.
+_TEST_HOME = tempfile.mkdtemp(prefix="rann-test-home-")
+os.environ["HOME"] = _TEST_HOME
+os.environ.setdefault("ENVIRONMENT", "development")
+os.environ["RANN_DB_PATH"] = str(Path(_TEST_HOME) / "rann.db")
+
 # Set mock API keys BEFORE importing anything that reads them
 os.environ.setdefault("ANTHROPIC_API_KEY", "test-anthropic-key")
 os.environ.setdefault("OPENAI_API_KEY", "test-openai-key")
 os.environ.setdefault("OLLAMA_HOST", "http://localhost:11434")
+
+
+@pytest.fixture(autouse=True)
+def reset_database():
+    """Give every test a clean database and rate-limit state."""
+    from rann_agent.auth import router as auth_router
+    from rann_agent.storage.database import Database
+
+    Database.reset()
+    auth_router._rate_limits.clear()
+    yield
+    Database.reset()
+    auth_router._rate_limits.clear()
+
+
+@pytest.fixture
+async def client():
+    """Async HTTP client bound to the FastAPI application."""
+    from httpx import ASGITransport, AsyncClient
+
+    from rann_agent.web.app import app
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as async_client:
+        yield async_client
 
 
 # Configure asyncio for pytest

@@ -2,9 +2,12 @@
 Tests for RANN Agent Web Interface
 Phase 40-42: Dashboard, security, and mobile testing
 """
-import pytest
-import sys
+
 import re
+import sys
+
+import pytest
+
 sys.path.insert(0, "/root/rann-agent")
 
 
@@ -14,6 +17,7 @@ class TestDashboardRoute:
     def test_dashboard_returns_html(self):
         """Dashboard should return HTML content-type"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -25,17 +29,21 @@ class TestDashboardRoute:
     def test_dashboard_contains_title(self):
         """Dashboard HTML should contain the title"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
         response = client.get("/dashboard")
 
         # The HTML is lowercased by HTMLResponse, so check for lowercase
-        assert "rann agent dashboard" in response.text.lower() or "rann agent" in response.text.lower()
+        assert (
+            "rann agent dashboard" in response.text.lower() or "rann agent" in response.text.lower()
+        )
 
     def test_dashboard_contains_execute_button(self):
         """Dashboard should have execute functionality"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -53,6 +61,7 @@ class TestChatRequestIntegration:
     def test_api_root_returns_endpoints(self):
         """API root should list available endpoints"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -68,6 +77,7 @@ class TestChatRequestIntegration:
     def test_health_endpoint(self):
         """Health check should return healthy status"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -79,6 +89,7 @@ class TestChatRequestIntegration:
     def test_config_endpoint_returns_provider(self):
         """Config endpoint should return provider info"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -96,12 +107,11 @@ class TestMessageValidation:
     def test_empty_message_handling(self):
         """Empty goal should be handled"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
-        response = client.post("/api/execute", json={
-            "goal": ""
-        })
+        response = client.post("/api/execute", json={"goal": ""})
 
         # Should not crash - either succeed or fail gracefully
         assert response.status_code in [200, 400, 500]
@@ -109,12 +119,11 @@ class TestMessageValidation:
     def test_whitespace_message_handling(self):
         """Whitespace-only goal should be handled"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
-        response = client.post("/api/execute", json={
-            "goal": "   "
-        })
+        response = client.post("/api/execute", json={"goal": "   "})
 
         assert response.status_code in [200, 400, 500]
 
@@ -125,13 +134,11 @@ class TestProviderErrorHandling:
     def test_dry_run_no_provider_error(self):
         """Dry-run should never call provider"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
-        response = client.post("/api/execute", json={
-            "goal": "any task",
-            "dry_run": True
-        })
+        response = client.post("/api/execute", json={"goal": "any task", "dry_run": True})
 
         assert response.status_code == 200
         data = response.json()
@@ -145,13 +152,11 @@ class TestExecutionSafety:
     def test_execute_tools_requires_auth(self):
         """execute_tools=True should be blocked without auth"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
-        response = client.post("/api/execute", json={
-            "goal": "test",
-            "execute_tools": True
-        })
+        response = client.post("/api/execute", json={"goal": "test", "execute_tools": True})
 
         assert response.status_code == 403
 
@@ -170,12 +175,11 @@ class TestInputSanitization:
     def test_script_injection_safe(self):
         """Script tags in goal should be safe"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
-        response = client.post("/api/execute", json={
-            "goal": "<script>alert('xss')</script>Hello"
-        })
+        response = client.post("/api/execute", json={"goal": "<script>alert('xss')</script>Hello"})
 
         # Should not crash, response should be escaped or safe
         assert response.status_code in [200, 400]
@@ -183,12 +187,11 @@ class TestInputSanitization:
     def test_sql_injection_safe(self):
         """SQL injection attempts should be safe"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
-        response = client.post("/api/execute", json={
-            "goal": "'; DROP TABLE users; --"
-        })
+        response = client.post("/api/execute", json={"goal": "'; DROP TABLE users; --"})
 
         assert response.status_code in [200, 400]
 
@@ -199,12 +202,11 @@ class TestAuthenticationRequirements:
     def test_execute_without_auth(self):
         """Execute endpoint works without auth (conversation mode)"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
-        response = client.post("/api/execute", json={
-            "goal": "test"
-        })
+        response = client.post("/api/execute", json={"goal": "test"})
 
         # Should work in conversation mode (may fail on LLM call, but not 401)
         assert response.status_code in [200, 500]
@@ -212,14 +214,13 @@ class TestAuthenticationRequirements:
     def test_execute_with_explicit_provider(self):
         """Explicit provider parameter should work"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
-        response = client.post("/api/execute", json={
-            "goal": "test",
-            "provider": "custom",
-            "model": "openrouter/free"
-        })
+        response = client.post(
+            "/api/execute", json={"goal": "test", "provider": "custom", "model": "openrouter/free"}
+        )
 
         # May fail due to no LLM config, but shouldn't crash
         assert response.status_code in [200, 500]
@@ -231,19 +232,14 @@ class TestSessionIsolation:
     def test_dry_run_sessions_are_unique(self):
         """Each dry-run should have unique session ID"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
 
-        response1 = client.post("/api/execute", json={
-            "goal": "test1",
-            "dry_run": True
-        })
+        response1 = client.post("/api/execute", json={"goal": "test1", "dry_run": True})
 
-        response2 = client.post("/api/execute", json={
-            "goal": "test2",
-            "dry_run": True
-        })
+        response2 = client.post("/api/execute", json={"goal": "test2", "dry_run": True})
 
         data1 = response1.json()
         data2 = response2.json()
@@ -251,65 +247,49 @@ class TestSessionIsolation:
         # Session IDs should be different
         assert data1["session_id"] != data2["session_id"]
 
-    def test_api_agents_exposes_session_ids(self):
-        """Verify /api/agents behavior (may expose session IDs)"""
+    def test_api_agents_requires_auth(self):
+        """VERIFY: /api/agents requires authentication."""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
         response = client.get("/api/agents")
 
-        assert response.status_code == 200
-        data = response.json()
-        assert "count" in data
-        assert "agents" in data
+        assert response.status_code == 401
 
 
 class TestSecurityFixes:
     """Test security fixes for Phase 42"""
 
     def test_api_agents_no_session_ids_unauthenticated(self):
-        """VERIFY: /api/agents should not expose session IDs without auth"""
+        """VERIFY: /api/agents is not reachable without authentication."""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
         response = client.get("/api/agents")
 
-        assert response.status_code == 200
-        data = response.json()
-
-        # SECURITY: Session IDs should NOT be exposed in public endpoint
-        # This test documents the vulnerability that needs fixing
-        if "agents" in data and len(data["agents"]) > 0:
-            # If agents exist, check they don't expose session IDs
-            for agent in data["agents"]:
-                # Session IDs should be hidden or redacted
-                assert "session_id" not in agent or agent.get("session_id") == "***", \
-                    "SECURITY ISSUE: Session IDs exposed in public /api/agents endpoint"
+        assert response.status_code == 401
+        assert "session_id" not in response.text
 
     def test_api_agents_returns_safe_data(self):
-        """VERIFY: /api/agents should return only safe public data"""
+        """VERIFY: /api/agents does not leak data to anonymous callers."""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
         response = client.get("/api/agents")
 
-        assert response.status_code == 200
-        data = response.json()
-
-        # Only safe fields should be present
-        for agent in data.get("agents", []):
-            # Should not contain internal identifiers
-            forbidden_keys = ["session_id", "internal_id", "secret", "token", "key"]
-            for key in forbidden_keys:
-                assert key not in agent or agent[key] == "***", \
-                    f"SECURITY ISSUE: {key} exposed in /api/agents response"
+        assert response.status_code == 401
+        assert response.json()["detail"] == "Authentication required"
 
     def test_api_config_no_secrets(self):
         """VERIFY: /api/config should not expose secrets"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -327,6 +307,7 @@ class TestSecurityFixes:
     def test_api_tools_no_endpoint_exposure(self):
         """VERIFY: /api/tools should not expose sensitive implementation details"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -351,6 +332,7 @@ class TestMobileDashboard:
     def test_dashboard_is_responsive_html(self):
         """Dashboard should return valid HTML structure"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -366,6 +348,7 @@ class TestMobileDashboard:
     def test_dashboard_has_responsive_css(self):
         """Dashboard should have CSS for mobile responsiveness"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -379,6 +362,7 @@ class TestMobileDashboard:
     def test_dashboard_input_is_accessible(self):
         """Message input should be usable on mobile"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -391,6 +375,7 @@ class TestMobileDashboard:
     def test_dashboard_no_unsafe_html_rendering(self):
         """Dashboard should escape output to prevent XSS"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -410,6 +395,7 @@ class TestMobileDashboard:
     def test_dashboard_has_javascript_execution(self):
         """Dashboard should have working JavaScript for chat"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -434,13 +420,11 @@ class TestSafeExecutionDefaults:
     def test_dry_run_mode_is_public(self):
         """Dry run should work without authentication"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
-        response = client.post("/api/execute", json={
-            "goal": "test",
-            "dry_run": True
-        })
+        response = client.post("/api/execute", json={"goal": "test", "dry_run": True})
 
         # Should succeed without auth
         assert response.status_code == 200
@@ -449,13 +433,11 @@ class TestSafeExecutionDefaults:
     def test_execute_tools_mode_blocked(self):
         """Full tool execution should be blocked without auth"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
-        response = client.post("/api/execute", json={
-            "goal": "test",
-            "execute_tools": True
-        })
+        response = client.post("/api/execute", json={"goal": "test", "execute_tools": True})
 
         # Should be blocked with 403
         assert response.status_code == 403
@@ -463,13 +445,11 @@ class TestSafeExecutionDefaults:
     def test_conversation_only_calls_llm(self):
         """Conversation-only mode should call LLM but not execute tools"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
-        response = client.post("/api/execute", json={
-            "goal": "hello",
-            "conversation_only": True
-        })
+        response = client.post("/api/execute", json={"goal": "hello", "conversation_only": True})
 
         # Should attempt LLM call (may fail without config, but not 403)
         assert response.status_code in [200, 500]

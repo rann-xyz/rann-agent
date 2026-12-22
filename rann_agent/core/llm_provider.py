@@ -309,8 +309,7 @@ class LLMProvider:
             )
 
         self.primary = self._create_provider(
-            self.provider, self.model, config.get_api_key(self.provider),
-            max_tokens=self.max_tokens
+            self.provider, self.model, config.get_api_key(self.provider), max_tokens=self.max_tokens
         )
         self.fallbacks = []
         for fb in config.agent.llm.fallback_providers:
@@ -319,8 +318,10 @@ class LLMProvider:
                 logger.warning("invalid_fallback_provider", provider=provider)
                 continue
             provider_instance = self._create_provider(
-                provider, fb["model"], config.get_api_key(provider),
-                max_tokens=config.get_llm_max_tokens()
+                provider,
+                fb["model"],
+                config.get_api_key(provider),
+                max_tokens=config.get_llm_max_tokens(),
             )
             self.fallbacks.append(provider_instance)
 
@@ -331,7 +332,9 @@ class LLMProvider:
             fallbacks=len(self.fallbacks),
         )
 
-    def _create_provider(self, provider: str, model: str, api_key: str | None, max_tokens: int | None = None) -> BaseLLMProvider:
+    def _create_provider(
+        self, provider: str, model: str, api_key: str | None, max_tokens: int | None = None
+    ) -> BaseLLMProvider:
         kwargs = {
             "temperature": self.config.agent.llm.temperature,
             "max_tokens": max_tokens or self.config.agent.llm.max_tokens,

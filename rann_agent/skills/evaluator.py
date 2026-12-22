@@ -10,11 +10,12 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import asdict, dataclass, field
-from rann_agent.utils.datetime_compat import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import structlog
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 logger = structlog.get_logger()
 
@@ -111,7 +112,9 @@ class PerformanceLedger:
     """
 
     def __init__(self, ledger_path: Path | None = None) -> None:
-        self._ledger_path = ledger_path or Path("~/.rann-agent/data/skill_evaluations.json")
+        self._ledger_path = (
+            ledger_path or Path("~/.rann-agent/data/skill_evaluations.json").expanduser()
+        )
         self._entries: list[dict] = []
         self._load()
 

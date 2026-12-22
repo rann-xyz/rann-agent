@@ -18,9 +18,11 @@ from typing import Optional
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 
+from rann_agent.api.projects import get_project_workspace
 from rann_agent.auth.router import AuthUser, require_auth
 from rann_agent.core.config import Config
 from rann_agent.core.runtime import RuntimeAgent
+from rann_agent.core.verification import VerificationLevel
 from rann_agent.storage.database import Database
 
 logger = structlog.get_logger()
@@ -47,7 +49,7 @@ class AgentSession:
         self.created_at = datetime.now(timezone.utc)
         self.last_activity = datetime.now(timezone.utc)
         self.config = config
-        self.workspace_path = f"/workspace/{project_id}"
+        self.workspace_path = get_project_workspace(project_id)
 
 
 class AgentRun:
@@ -85,7 +87,7 @@ class AgentSessionManager:
             id=session_id,
             user_id=user_id,
             project_id=project_id,
-            config={"workspace_path": f"/workspace/{project_id}"},
+            config={"workspace_path": get_project_workspace(project_id)},
         )
 
         self._sessions[session_id] = session
@@ -267,6 +269,12 @@ async def close_agent_session(
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    if session.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    if session.user_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
     # Close any active runs
     for run in agent_manager._runs.values():
         if run.session_id == session_id and run.status not in ["completed", "failed", "cancelled"]:
@@ -298,7 +306,7 @@ async def agent_websocket(
     user_row = (
         db._get_conn()
         .execute(
-            """SELECT u.id, p.owner_id
+            """SELECT u.id, u.disabled_at, p.owner_id, s.expires_at, s.revoked_at
            FROM sessions s
            JOIN users u ON s.user_id = u.id
            JOIN projects p ON p.id = ?
@@ -308,8 +316,16 @@ async def agent_websocket(
         .fetchone()
     )
 
-    if not user_row:
-        await websocket.close()
+    if not user_row or user_row["revoked_at"] or user_row["disabled_at"]:
+        await websocket.close(code=1008)
+        return
+
+    try:
+        if datetime.now(timezone.utc) > datetime.fromisoformat(user_row["expires_at"]):
+            await websocket.close(code=1008)
+            return
+    except (TypeError, ValueError):
+        await websocket.close(code=1008)
         return
 
     if user_row["owner_id"] != user_row["id"]:
@@ -371,11 +387,13 @@ async def _execute_agent_run(run: AgentRun, session_id: str, user_id: str, proje
         # Create RuntimeAgent with project context
         config = Config.load()
 
-        # Create RuntimeAgent instance
+        # Create RuntimeAgent scoped to the project workspace and the authenticated user
         agent = RuntimeAgent(
             config=config,
             memory=True,
-            verification_level=1,  # MODERATE
+            verification_level=VerificationLevel.MODERATE,
+            workspace_root=get_project_workspace(project_id),
+            user_id=user_id,
         )
 
         # Send thinking event

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -95,6 +96,7 @@ class ExecutionJob:
     workspace_id: str
     command: str
     policy: ExecutionPolicy = field(default_factory=ExecutionPolicy)
+    workspace_path: str | None = None  # host path mounted/used as the working directory
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     status: ExecutionStatus = ExecutionStatus.QUEUED
     started_at: datetime | None = None
@@ -167,6 +169,7 @@ class LocalExecutionBackend(ExecutionBackend):
     def __init__(self):
         self._jobs: dict[str, ExecutionJob] = {}
         self._processes: dict[str, asyncio.subprocess.Process] = {}
+        self._tasks: dict[str, asyncio.Task] = {}
 
     def is_available(self) -> bool:
         """Available but marked DEVELOPMENT_ONLY."""
@@ -176,7 +179,7 @@ class LocalExecutionBackend(ExecutionBackend):
         job.status = ExecutionStatus.RUNNING
         job.started_at = datetime.now(timezone.utc)
         self._jobs[job.job_id] = job
-        asyncio.create_task(self._execute_job(job))
+        self._tasks[job.job_id] = asyncio.create_task(self._execute_job(job))
         return job.job_id
 
     async def _execute_job(self, job: ExecutionJob):
@@ -184,14 +187,20 @@ class LocalExecutionBackend(ExecutionBackend):
             # Build safe environment - NO os.environ inheritance
             env = dict(job.policy.allowed_env)
 
-            # Create isolated workspace
-            workspace = Path(f"/tmp/rann_ws_{job.job_id}")
-            workspace.mkdir(parents=True, exist_ok=True)
+            # Use the job's workspace when provided, otherwise an isolated temp dir
+            if job.workspace_path:
+                workspace = Path(job.workspace_path)
+                workspace.mkdir(parents=True, exist_ok=True)
+                ephemeral_workspace = False
+            else:
+                workspace = Path(f"/tmp/rann_ws_{job.job_id}")
+                workspace.mkdir(parents=True, exist_ok=True)
+                ephemeral_workspace = True
 
             try:
                 cmd = job.command
                 if isinstance(cmd, str):
-                    cmd = cmd.split()
+                    cmd = shlex.split(cmd)
 
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
@@ -208,13 +217,20 @@ class LocalExecutionBackend(ExecutionBackend):
                         proc.communicate(), timeout=job.policy.resource_limits.timeout_seconds
                     )
 
-                    stdout = stdout.decode()[: job.policy.resource_limits.max_output_bytes]
-                    stderr = stderr.decode()[: job.policy.resource_limits.max_output_bytes]
+                    stdout = stdout.decode(errors="replace")[
+                        : job.policy.resource_limits.max_output_bytes
+                    ]
+                    stderr = stderr.decode(errors="replace")[
+                        : job.policy.resource_limits.max_output_bytes
+                    ]
 
                     job.exit_code = proc.returncode
                     job.stdout = stdout
                     job.stderr = stderr
-                    job.status = ExecutionStatus.COMPLETED
+                    if job.status != ExecutionStatus.CANCELLED:
+                        job.status = ExecutionStatus.COMPLETED
+                    else:
+                        job.killed = True
 
                 except asyncio.TimeoutError:
                     proc.kill()
@@ -224,7 +240,8 @@ class LocalExecutionBackend(ExecutionBackend):
                     job.exit_code = -1
 
             finally:
-                shutil.rmtree(workspace, ignore_errors=True)
+                if ephemeral_workspace:
+                    shutil.rmtree(workspace, ignore_errors=True)
 
         except Exception as e:
             job.status = ExecutionStatus.FAILED
@@ -252,6 +269,16 @@ class LocalExecutionBackend(ExecutionBackend):
                 status=ExecutionStatus.FAILED,
                 job_id=job_id,
             )
+
+        # Wait for the background task to finish before reporting a result.
+        task = self._tasks.get(job_id)
+        if task is not None and not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
 
         duration = 0
         if job.started_at and job.completed_at:
@@ -308,11 +335,28 @@ class ContainerExecutionBackend(ExecutionBackend):
 
     def __init__(self):
         self._jobs: dict[str, ExecutionJob] = {}
+        self._tasks: dict[str, asyncio.Task] = {}
         self._check_docker()
 
     def _check_docker(self):
-        """Check if Docker is available."""
+        """Check that the Docker CLI exists AND the daemon is reachable."""
         self._docker_available = shutil.which("docker") is not None
+        if self._docker_available:
+            try:
+                result = subprocess.run(
+                    ["docker", "version", "--format", "{{.Server.Version}}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                output = f"{result.stdout}{result.stderr}".lower()
+                self._docker_available = (
+                    result.returncode == 0
+                    and bool(result.stdout.strip())
+                    and "cannot connect" not in output
+                )
+            except Exception:
+                self._docker_available = False
 
     def is_available(self) -> bool:
         """Check if container runtime is available."""
@@ -324,13 +368,16 @@ class ContainerExecutionBackend(ExecutionBackend):
             raise RuntimeError(
                 "FAIL CLOSED: ContainerExecutionBackend unavailable. "
                 "Docker runtime not found. "
-                "Set RANN_EXECUTION_BACKEND=local for development testing only."
+                "Set RANN_EXECUTION_BACKEND=fake_container for development testing only."
             )
 
         job.status = ExecutionStatus.RUNNING
         job.started_at = datetime.now(timezone.utc)
         self._jobs[job.job_id] = job
+        self._tasks[job.job_id] = asyncio.create_task(self._run_job(job))
+        return job.job_id
 
+    async def _run_job(self, job: ExecutionJob):
         try:
             await self._execute_in_container(job)
         except Exception as e:
@@ -338,13 +385,15 @@ class ContainerExecutionBackend(ExecutionBackend):
             job.stderr = str(e)
             job.completed_at = datetime.now(timezone.utc)
 
-        return job.job_id
-
     async def _execute_in_container(self, job: ExecutionJob):
         """Execute job in Docker container with full isolation."""
 
-        # Create isolated workspace on host
-        host_workspace = Path(f"/tmp/rann_container_ws_{job.job_id}")
+        # Use the job's workspace when provided, otherwise an isolated temp dir
+        ephemeral_workspace = job.workspace_path is None
+        if ephemeral_workspace:
+            host_workspace = Path(f"/tmp/rann_container_ws_{job.job_id}")
+        else:
+            host_workspace = Path(job.workspace_path)
         host_workspace.mkdir(parents=True, exist_ok=True)
 
         # Generate unique container ID with timestamp for uniqueness
@@ -403,8 +452,9 @@ class ContainerExecutionBackend(ExecutionBackend):
                 job.exit_code = 1
 
         finally:
-            # Cleanup host workspace on all paths
-            shutil.rmtree(host_workspace, ignore_errors=True)
+            # Cleanup ephemeral host workspace only (never the project workspace)
+            if ephemeral_workspace:
+                shutil.rmtree(host_workspace, ignore_errors=True)
 
         job.completed_at = datetime.now(timezone.utc)
 
@@ -464,9 +514,9 @@ class ContainerExecutionBackend(ExecutionBackend):
         # Python image
         cmd.append("python:3.11-slim")
 
-        # The command to execute
+        # The command to execute (argv; strings are split with shlex, no shell)
         if isinstance(job.command, str):
-            cmd.extend(["python", "-c", job.command])
+            cmd.extend(shlex.split(job.command))
         else:
             cmd.extend(job.command)
 
@@ -496,6 +546,15 @@ class ContainerExecutionBackend(ExecutionBackend):
                 status=ExecutionStatus.FAILED,
                 job_id=job_id,
             )
+
+        task = self._tasks.get(job_id)
+        if task is not None and not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
 
         duration = 0
         if job.started_at and job.completed_at:
@@ -535,36 +594,58 @@ class ContainerExecutionBackend(ExecutionBackend):
 # FACTORY FUNCTION
 # ===========================================================================#
 
+
 def get_execution_backend() -> ExecutionBackend:
     """
-    Get the configured execution backend with fail-closed and fallback behavior.
+    Get the configured execution backend.
 
-    Backend selection order:
-    1. RANN_EXECUTION_BACKEND=container -> ContainerExecutionBackend (Docker required)
-    2. RANN_EXECUTION_BACKEND=fake_container -> FakeContainerBackend (no Docker, safer)
-    3. RANN_EXECUTION_BACKEND=local -> LocalExecutionBackend (dev only, no isolation)
-    4. Default: FakeContainerBackend if available, fallback to Local
-    
+    Backend selection (RANN_EXECUTION_BACKEND):
+    1. container (DEFAULT, production) -> ContainerExecutionBackend (Docker required)
+    2. fake_container (development)    -> FakeContainerBackend (host subprocess, NOT a sandbox)
+    3. local (development)             -> LocalExecutionBackend (host subprocess, least isolation)
+
     FAIL CLOSED behavior:
-    - If production backend requested but unavailable, raises RuntimeError
-    - Falls back to safer development backend when Docker unavailable
+    - The default is the container backend; if Docker is unavailable it raises RuntimeError.
+    - Development backends must be selected explicitly, never implicitly.
+    - Unknown values raise ValueError instead of silently downgrading to a weaker backend.
     """
-    backend_type = os.environ.get("RANN_EXECUTION_BACKEND", "fake_container").lower()
+    backend_type = os.environ.get("RANN_EXECUTION_BACKEND", "container").strip().lower()
 
-    if backend_type == "container":
+    if backend_type in ("container", "docker"):
         backend = ContainerExecutionBackend()
         if not backend.is_available():
             raise RuntimeError(
                 "FAIL CLOSED: ContainerExecutionBackend unavailable. "
                 "Docker runtime not found. "
-                "Set RANN_EXECUTION_BACKEND=local for development testing only or "
+                "Set RANN_EXECUTION_BACKEND=fake_container for development testing only or "
                 "install Docker for production isolation."
             )
         return backend
-    elif backend_type == "fake_container":
-        # FakeContainerBackend provides safer process isolation
-        from rann_agent.execution.fake_container import FakeContainerBackend
+    if backend_type == "fake_container":
+        # Development only: host subprocess, NOT a security sandbox
         return FakeContainerBackend()
-    else:
-        # Development backend (least secure)
+    if backend_type == "local":
+        # Development only: least secure backend
         return LocalExecutionBackend()
+
+    raise ValueError(
+        f"Unknown RANN_EXECUTION_BACKEND={backend_type!r}. "
+        "Valid values: container (default), fake_container, local."
+    )
+
+
+# Public re-exports (imported late to avoid a circular import at module load)
+from rann_agent.execution.fake_container import FakeContainerBackend  # noqa: E402
+
+__all__ = [
+    "ExecutionStatus",
+    "ResourcePolicy",
+    "ExecutionPolicy",
+    "ExecutionJob",
+    "ExecutionResult",
+    "ExecutionBackend",
+    "LocalExecutionBackend",
+    "ContainerExecutionBackend",
+    "FakeContainerBackend",
+    "get_execution_backend",
+]

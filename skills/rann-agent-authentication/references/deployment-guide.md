@@ -41,13 +41,13 @@ python -c "from rann_agent.storage.database import Database; Database()"
 ## Development Mode
 ```bash
 # Local execution only
-RANN_EXECUTION_BACKEND=local python -m uvicorn web.app:app --reload
+RANN_EXECUTION_BACKEND=local python -m uvicorn rann_agent.web.app:app --reload
 ```
 
 ## Production Mode
 ```bash
 # Container execution required
-RANN_EXECUTION_BACKEND=container python -m uvicorn web.app:app
+RANN_EXECUTION_BACKEND=container python -m uvicorn rann_agent.web.app:app
 ```
 
 ## Reverse Proxy Configuration

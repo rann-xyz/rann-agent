@@ -6,8 +6,8 @@ As required by MASTER PROMPT Section 6, 7, 8, 14, 23-24.
 """
 
 import asyncio
+import copy
 from collections.abc import AsyncIterator, Callable
-from rann_agent.utils.datetime_compat import UTC, datetime
 from typing import Any
 
 import structlog
@@ -44,6 +44,7 @@ from rann_agent.intelligence.self_improvement import (
 from rann_agent.memory.manager import MemoryManager
 from rann_agent.orchestration.coordinator import Coordinator
 from rann_agent.tools.registry import ToolRegistry
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 logger = structlog.get_logger()
 
@@ -69,21 +70,25 @@ class RuntimeAgent:
         memory: bool = True,
         budget: Budget | None = None,
         verification_level: VerificationLevel = VerificationLevel.MODERATE,
+        workspace_root: str | None = None,
+        user_id: str | None = None,
     ):
-        self.config = config or Config.load()
+        self.config = copy.deepcopy(config) if config is not None else Config.load()
 
         # Override config
         if provider:
             self.config.agent.llm.provider = provider
         if model:
             self.config.agent.llm.model = model
-        if tools:
+        if tools is not None:
             self.config.tools.enabled = tools
 
         # Core components
         self.llm = LLMProvider(self.config)
-        self.tools = ToolRegistry(self.config)
-        self.memory = MemoryManager(self.config) if memory else None
+        self.workspace_root = workspace_root
+        self.user_id = user_id
+        self.tools = ToolRegistry(self.config, workspace_root=workspace_root, user_id=user_id)
+        self.memory = MemoryManager(self.config, user_id=user_id) if memory else None
         self.coordinator = (
             Coordinator(self.config, self) if self.config.agent.orchestration.enabled else None
         )

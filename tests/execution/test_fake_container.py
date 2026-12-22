@@ -3,7 +3,7 @@ Tests for FakeContainerBackend.
 
 These tests verify:
 1. Backend availability
-2. Job submission and execution  
+2. Job submission and execution
 3. Environment isolation (no server secrets leak)
 4. Timeout enforcement
 5. Cancellation behavior
@@ -25,19 +25,16 @@ from pathlib import Path
 
 import pytest
 
-# Python 3.10 compatibility: datetime.UTC was added in Python 3.11
-# Patch it before importing rann_agent modules
-if not hasattr(datetime, 'UTC'):
-    datetime.UTC = timezone.utc
-
 # Add rann-agent to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from rann_agent.execution import (
+    ContainerExecutionBackend,
     ExecutionJob,
     ExecutionPolicy,
     ExecutionStatus,
     FakeContainerBackend,
+    ResourcePolicy,
     get_execution_backend,
 )
 
@@ -74,15 +71,26 @@ class TestFakeContainerBackendBasics:
         assert fake_backend.REQUIRE_CONTAINER is False
 
     def test_backend_type(self):
-        """get_execution_backend should return FakeContainerBackend by default."""
+        """get_execution_backend should honour RANN_EXECUTION_BACKEND explicitly."""
         original = os.environ.get("RANN_EXECUTION_BACKEND")
         try:
-            if "RANN_EXECUTION_BACKEND" in os.environ:
-                del os.environ["RANN_EXECUTION_BACKEND"]
+            os.environ["RANN_EXECUTION_BACKEND"] = "fake_container"
             backend = get_execution_backend()
             assert isinstance(backend, FakeContainerBackend)
+
+            os.environ["RANN_EXECUTION_BACKEND"] = "not-a-backend"
+            with pytest.raises(ValueError, match="Unknown RANN_EXECUTION_BACKEND"):
+                get_execution_backend()
+
+            # Default is the container backend: it must fail closed without Docker
+            os.environ.pop("RANN_EXECUTION_BACKEND")
+            if not ContainerExecutionBackend().is_available():
+                with pytest.raises(RuntimeError, match="FAIL CLOSED"):
+                    get_execution_backend()
         finally:
-            if original:
+            if original is None:
+                os.environ.pop("RANN_EXECUTION_BACKEND", None)
+            else:
                 os.environ["RANN_EXECUTION_BACKEND"] = original
 
 
@@ -106,6 +114,10 @@ class TestFakeContainerBackendJobExecution:
 
         status = await fake_backend.get_status(job_id)
         assert status == ExecutionStatus.RUNNING
+
+        # Let the background task finish before the event loop is torn down
+        await fake_backend.get_result(job_id)
+        await fake_backend.cancel(job_id)
 
     @pytest.mark.asyncio
     async def test_job_completion(self, fake_backend):
@@ -135,7 +147,7 @@ class TestFakeContainerBackendJobExecution:
             run_id="run1",
             workspace_id="ws1",
             policy=ExecutionPolicy(),
-            command="exit 1",
+            command=["sh", "-c", "exit 1"],
         )
 
         job_id = await fake_backend.submit(job)
@@ -167,7 +179,7 @@ class TestFakeContainerBackendTimeout:
             user_id="user1",
             run_id="run1",
             workspace_id="ws1",
-            policy=ExecutionPolicy(timeout_seconds=2),
+            policy=ExecutionPolicy(resource_limits=ResourcePolicy(timeout_seconds=2)),
             command="sleep 30",
         )
 
@@ -191,7 +203,7 @@ class TestFakeContainerBackendCancellation:
             user_id="user1",
             run_id="run1",
             workspace_id="ws1",
-            policy=ExecutionPolicy(timeout_seconds=60),
+            policy=ExecutionPolicy(resource_limits=ResourcePolicy(timeout_seconds=60)),
             command="sleep 30",
         )
 
@@ -218,7 +230,7 @@ class TestFakeContainerBackendOutputLimits:
             user_id="user1",
             run_id="run1",
             workspace_id="ws1",
-            policy=ExecutionPolicy(max_output_bytes=100),
+            policy=ExecutionPolicy(resource_limits=ResourcePolicy(max_output_bytes=100)),
             command="python3 -c \"print('x' * 1000)\"",
         )
 
@@ -249,7 +261,11 @@ class TestFakeContainerBackendEnvironmentIsolation:
                 run_id="run1",
                 workspace_id="ws1",
                 policy=ExecutionPolicy(),
-                command="printenv RANN_SECRET_TEST || echo 'NOT_FOUND'",
+                command=[
+                    "python3",
+                    "-c",
+                    "import os; print(os.environ.get('RANN_SECRET_TEST', 'NOT_FOUND'))",
+                ],
             )
 
             job_id = await fake_backend.submit(job)
@@ -276,7 +292,7 @@ class TestFakeContainerBackendEnvironmentIsolation:
             run_id="run1",
             workspace_id="ws1",
             policy=ExecutionPolicy(),
-            command="printenv | sort",
+            command="printenv",
         )
 
         job_id = await fake_backend.submit(job)

@@ -1,8 +1,11 @@
 """
 Security Regression Tests for Phase 22 - Final (Updated for safe defaults)
 """
-import pytest
+
 import sys
+
+import pytest
+
 sys.path.insert(0, "/root/rann-agent")
 
 
@@ -12,14 +15,12 @@ class TestDryRunCompleteness:
     def test_dry_run_returns_200_without_auth(self):
         """Dry-run works without authentication (public validation)"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
 
-        response = client.post("/api/execute", json={
-            "goal": "search for files",
-            "dry_run": True
-        })
+        response = client.post("/api/execute", json={"goal": "search for files", "dry_run": True})
 
         assert response.status_code == 200
         data = response.json()
@@ -29,14 +30,12 @@ class TestDryRunCompleteness:
     def test_dry_run_no_llm_calls(self):
         """Dry-run never calls LLM provider"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
 
-        response = client.post("/api/execute", json={
-            "goal": "test",
-            "dry_run": True
-        })
+        response = client.post("/api/execute", json={"goal": "test", "dry_run": True})
 
         # Should succeed without any API key errors
         assert response.status_code == 200
@@ -48,14 +47,12 @@ class TestDryRunCompleteness:
     def test_dry_run_no_tool_execution(self):
         """Dry-run never executes tools"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
 
-        response = client.post("/api/execute", json={
-            "goal": "rm -rf /",
-            "dry_run": True
-        })
+        response = client.post("/api/execute", json={"goal": "rm -rf /", "dry_run": True})
 
         data = response.json()
         plan = data["metadata"]["plan"]
@@ -69,14 +66,12 @@ class TestDryRunCompleteness:
     def test_dry_run_no_agent_initialization(self):
         """Dry-run doesn't create real Agent/LLM"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
 
-        response = client.post("/api/execute", json={
-            "goal": "test",
-            "dry_run": True
-        })
+        response = client.post("/api/execute", json={"goal": "test", "dry_run": True})
 
         data = response.json()
         assert "dry_run" in data["session_id"]
@@ -96,14 +91,13 @@ class TestConversationOnlyMode:
     def test_conversation_only_fails_safely_without_credentials(self):
         """Conversation-only mode attempts LLM call and fails safely"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
 
         # Default is conversation_only=True
-        response = client.post("/api/execute", json={
-            "goal": "hello"
-        })
+        response = client.post("/api/execute", json={"goal": "hello"})
 
         # Returns 200 with success=false (error response, not tool execution)
         data = response.json()
@@ -115,13 +109,12 @@ class TestConversationOnlyMode:
     def test_conversation_only_no_tool_execution(self):
         """Conversation-only mode never executes tools"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
 
-        response = client.post("/api/execute", json={
-            "goal": "ls -la; cat /etc/passwd"
-        })
+        response = client.post("/api/execute", json={"goal": "ls -la; cat /etc/passwd"})
 
         data = response.json()
         # Even if LLM were called, tools are disabled
@@ -136,15 +129,15 @@ class TestExecuteToolsBlocked:
     def test_execute_tools_requires_auth(self):
         """execute_tools=True is blocked (403) without auth"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
 
-        response = client.post("/api/execute", json={
-            "goal": "run command",
-            "conversation_only": False,
-            "execute_tools": True
-        })
+        response = client.post(
+            "/api/execute",
+            json={"goal": "run command", "conversation_only": False, "execute_tools": True},
+        )
 
         # Should be FORBIDDEN (403) - not 500
         assert response.status_code == 403
@@ -156,6 +149,7 @@ class TestEndpointProtection:
     def test_projects_requires_auth(self):
         """Projects endpoint is protected"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -165,6 +159,7 @@ class TestEndpointProtection:
     def test_health_is_public(self):
         """Health endpoint is public (intentional)"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -184,6 +179,7 @@ class TestFullExecutionDisabled:
         - Full execution: BLOCKED with 403
         """
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -193,21 +189,19 @@ class TestFullExecutionDisabled:
         assert proj_resp.status_code == 401
 
         # Full execution blocked
-        exec_resp = client.post("/api/execute", json={
-            "goal": "test",
-            "conversation_only": False,
-            "execute_tools": True
-        })
+        exec_resp = client.post(
+            "/api/execute", json={"goal": "test", "conversation_only": False, "execute_tools": True}
+        )
         assert exec_resp.status_code == 403
 
         # Dry-run works and is safe
-        dry_resp = client.post("/api/execute", json={
-            "goal": "test",
-            "dry_run": True
-        })
+        dry_resp = client.post("/api/execute", json={"goal": "test", "dry_run": True})
         assert dry_resp.status_code == 200
         json_str = str(dry_resp.json())
-        assert "would_execute: false" in json_str.lower() or "would_execute" in dry_resp.json()["metadata"]["plan"]["steps"][0]
+        assert (
+            "would_execute: false" in json_str.lower()
+            or "would_execute" in dry_resp.json()["metadata"]["plan"]["steps"][0]
+        )
 
 
 class TestApiAgentsSecurity:
@@ -216,6 +210,7 @@ class TestApiAgentsSecurity:
     def test_api_agents_requires_auth(self):
         """GET /api/agents requires authentication - 401 if not available, 503 if email-validator missing"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
@@ -223,22 +218,21 @@ class TestApiAgentsSecurity:
 
         # Should NOT return 200 (which would expose sessions)
         # Either 401 (Unauthorized) or 503 (auth unavailable)
-        assert response.status_code in [401, 503], \
+        assert response.status_code in [401, 503], (
             f"Expected 401 or 503, got {response.status_code}"
+        )
 
     def test_api_agents_no_session_enumeration_without_auth(self):
         """Unauthenticated users cannot enumerate active agent sessions"""
         from fastapi.testclient import TestClient
+
         from rann_agent.api.server import app
 
         client = TestClient(app)
         response = client.get("/api/agents")
 
         # Cannot enumerate session IDs without auth
-        if response.status_code == 200:
-            data = response.json()
-            # This endpoint should NOT be public
-            assert False, "Endpoint should require authentication"
+        assert response.status_code == 401
 
         # Access denied - good
         assert response.status_code in [401, 503]

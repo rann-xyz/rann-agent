@@ -31,20 +31,16 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 # ============================================================================
 
 
-def pytest_configure(config):
-    """Mark tests that require Docker."""
-    config.addinivalue_line("markers", "docker_required: mark test as requiring Docker runtime")
-
-
 def check_docker_available() -> bool:
     """Check if Docker is available for runtime tests."""
     try:
-        result = subprocess.run(["docker", "version"], capture_output=True, timeout=10)
-        if result.returncode != 0:
-            return False
-
-        result = subprocess.run(["docker", "info"], capture_output=True, timeout=30)
-        return result.returncode == 0
+        result = subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Version}}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        return result.returncode == 0 and bool(result.stdout.strip())
     except (FileNotFoundError, subprocess.TimeoutExpired, Exception):
         return False
 

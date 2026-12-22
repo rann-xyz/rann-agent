@@ -5,12 +5,13 @@ As required by MASTER PROMPT Section 48.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from rann_agent.utils.datetime_compat import UTC, datetime
 from enum import Enum
 from typing import Any, Optional
 
 import structlog
 from typing_extensions import Self
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 logger = structlog.get_logger()
 

@@ -2,8 +2,9 @@
 Episodic memory - stores experiences and events chronologically.
 """
 
-from rann_agent.utils.datetime_compat import UTC, datetime
 from typing import Any
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 
 class EpisodicMemory:

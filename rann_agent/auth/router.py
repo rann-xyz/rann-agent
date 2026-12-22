@@ -23,7 +23,6 @@ from pydantic import BaseModel, Field
 
 # Use plain str for email to avoid email-validator dependency requirement
 # Email format validation can be done at the application layer if needed
-
 from rann_agent.storage.database import Database
 
 logger = structlog.get_logger()
@@ -185,6 +184,11 @@ def check_rate_limit(key: str, max_requests: int, window: int) -> bool:
 
     _rate_limits[key] = [t for t in _rate_limits[key] if t > cutoff]
 
+    # Opportunistically evict stale keys so the dict cannot grow without bound
+    if len(_rate_limits) > 1000:
+        for stale in [k for k, v in _rate_limits.items() if not v]:
+            _rate_limits.pop(stale, None)
+
     if len(_rate_limits[key]) >= max_requests:
         return False
 
@@ -242,11 +246,11 @@ async def register(data: RegisterRequest, request: Request, resp: Response):
     # Check if email exists
     try:
         conn = db._get_conn()
-        row = conn.execute(
-            "SELECT id FROM users WHERE email = ?", (data.email.lower(),)
-        ).fetchone()
+        row = conn.execute("SELECT id FROM users WHERE email = ?", (data.email.lower(),)).fetchone()
         if row:
             raise HTTPException(status_code=409, detail="Email already registered")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("register_db_error", error=str(e))
         raise HTTPException(status_code=500, detail="Registration failed")
@@ -405,7 +409,7 @@ async def get_session(request: Request):
 
     # Validate session
     row = conn.execute(
-        """SELECT s.*, u.id as user_id, u.email, u.role
+        """SELECT s.*, u.id as user_id, u.email, u.role, u.disabled_at
            FROM sessions s
            JOIN users u ON s.user_id = u.id
            WHERE s.session_id = ?""",
@@ -424,6 +428,10 @@ async def get_session(request: Request):
 
     # Check revocation
     if session.get("revoked_at"):
+        return {"authenticated": False}
+
+    # Check account disabled
+    if session.get("disabled_at"):
         return {"authenticated": False}
 
     # Update last seen
@@ -453,7 +461,7 @@ async def get_current_user(request: Request) -> AuthUser | None:
     conn = db._get_conn()
 
     row = conn.execute(
-        """SELECT s.*, u.id as user_id, u.email, u.role
+        """SELECT s.*, u.id as user_id, u.email, u.role, u.disabled_at
            FROM sessions s
            JOIN users u ON s.user_id = u.id
            WHERE s.session_id = ?""",
@@ -470,6 +478,9 @@ async def get_current_user(request: Request) -> AuthUser | None:
         return None
 
     if session.get("revoked_at"):
+        return None
+
+    if session.get("disabled_at"):
         return None
 
     return AuthUser(user_id=session["user_id"], email=session["email"], role=session["role"])

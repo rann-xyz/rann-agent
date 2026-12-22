@@ -1,13 +1,16 @@
 """
-Real PTY Terminal Implementation for RANN Agent
-
-Hardened implementation with proper session lifecycle.
+Real PTY Terminal Implementation for RANN Agent.
 
 Architecture:
-Browser → WebSocket → FastAPI → TerminalSessionManager → Docker SDK → Container PTY → Shell
+    Browser -> WebSocket -> FastAPI -> TerminalSessionManager -> Docker exec -> Container PTY -> Shell
 
-CRITICAL: TerminalSession is independent from WebSocket connection.
+SECURITY:
+- The shell always runs inside the project's Docker sandbox container.
+- If the Docker sandbox is unavailable the connection is refused (fail closed).
+- Only the project owner may open a terminal.
 """
+
+from __future__ import annotations
 
 import asyncio
 import json
@@ -17,14 +20,12 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Optional
+from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
-import docker
-from docker import errors as docker_errors
 from rann_agent.storage.database import Database
 
 logger = structlog.get_logger(__name__)
@@ -45,6 +46,8 @@ class TerminalMessage:
 
     INPUT = "input"
     OUTPUT = "output"
+    STDOUT = "stdout"
+    STDERR = "stderr"
     EXIT = "exit"
     ERROR = "error"
     PING = "ping"
@@ -63,16 +66,16 @@ DETACHED_TIMEOUT = int(os.environ.get("TERMINAL_DETACHED_TIMEOUT", "300"))
 
 @dataclass
 class TerminalSession:
-    """Active terminal session with proper lifecycle.
+    """Active terminal session.
 
-    IMPORTANT: This is SESSION STATE, not WebSocket state.
-    WebSocket attaches/detaches from this session.
+    This is SESSION STATE, not WebSocket state: a WebSocket can attach to and
+    detach from a session without destroying it.
     """
 
     id: str
     user_id: str
     project_id: str
-    container_id: str
+    container_id: str | None = None
     exec_id: str | None = None
     status: TerminalStatus = TerminalStatus.CREATED
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -83,7 +86,7 @@ class TerminalSession:
 
 
 class TerminalSessionManager:
-    """Manages terminal sessions with proper limits and locking."""
+    """Manages terminal sessions with limits and locking."""
 
     def __init__(self):
         self._sessions: dict[str, TerminalSession] = {}
@@ -95,21 +98,20 @@ class TerminalSessionManager:
             self._locks[session_id] = asyncio.Lock()
         return self._locks[session_id]
 
+    def _user_sessions(self, user_id: str) -> list[TerminalSession]:
+        return [s for s in self._sessions.values() if s.user_id == user_id]
+
+    def _project_sessions(self, project_id: str) -> list[TerminalSession]:
+        return [s for s in self._sessions.values() if s.project_id == project_id]
+
     async def create_session(
         self, user_id: str, project_id: str, container_id: str, cols: int = 120, rows: int = 32
     ) -> TerminalSession:
-        """Create terminal session with per-user/project limits.
-
-        Does NOT check websocket_active - that's for attach operations.
-        """
-        # Per-user limit
-        user_sessions = [s for s in self._sessions.values() if s.user_id == user_id]
-        if len(user_sessions) >= MAX_SESSIONS_PER_USER:
+        """Create a terminal session, enforcing per-user / per-project limits."""
+        if len(self._user_sessions(user_id)) >= MAX_SESSIONS_PER_USER:
             raise ValueError("Maximum terminal sessions per user exceeded")
 
-        # Per-project limit
-        proj_sessions = [s for s in self._sessions.values() if s.project_id == project_id]
-        if len(proj_sessions) >= MAX_SESSIONS_PER_PROJECT:
+        if len(self._project_sessions(project_id)) >= MAX_SESSIONS_PER_PROJECT:
             raise ValueError("Maximum terminal sessions per project exceeded")
 
         session = TerminalSession(
@@ -125,32 +127,43 @@ class TerminalSessionManager:
         logger.info("terminal_session_created", session_id=session.id)
         return session
 
+    async def get_session(self, session_id: str) -> TerminalSession | None:
+        """Get a session by ID."""
+        return self._sessions.get(session_id)
+
     async def find_session(self, session_id: str) -> TerminalSession | None:
-        """Find existing session by ID (for reconnect)."""
+        """Find an existing session by ID (for reconnect)."""
         session = self._sessions.get(session_id)
-        if session:
-            # Check idle timeout only for detached sessions
-            if session.status == TerminalStatus.DETACHED:
-                idle = (datetime.now(timezone.utc) - session.last_activity).total_seconds()
-                if idle > DETACHED_TIMEOUT:
-                    await self.close_session(session_id)
-                    return None
+        if session and session.status == TerminalStatus.DETACHED:
+            idle = (datetime.now(timezone.utc) - session.last_activity).total_seconds()
+            if idle > DETACHED_TIMEOUT:
+                await self.close_session(session_id)
+                return None
         return session
 
-    async def close_session(self, session_id: str):
-        """Properly close a session."""
-        session = self._sessions.get(session_id)
-        if session:
-            session.status = TerminalStatus.CLOSED
-            self._sessions.pop(session_id, None)
-            self._locks.pop(session_id, None)
+    def list_sessions(self, project_id: str | None = None) -> list[TerminalSession]:
+        """List sessions (optionally filtered by project)."""
+        sessions = list(self._sessions.values())
+        if project_id is not None:
+            sessions = [s for s in sessions if s.project_id == project_id]
+        return sessions
+
+    async def close_session(self, session_id: str) -> bool:
+        """Close and remove a session."""
+        session = self._sessions.pop(session_id, None)
+        self._locks.pop(session_id, None)
+        if session is None:
+            return False
+        session.status = TerminalStatus.CLOSED
+        session.websocket_active = False
+        return True
+
+    async def remove_session(self, session_id: str) -> bool:
+        """Remove a session (alias of close_session)."""
+        return await self.close_session(session_id)
 
     async def attach_websocket(self, session_id: str, websocket: Any) -> TerminalSession:
-        """Atomically attach WebSocket to session.
-
-        Returns session if attach succeeds.
-        Raises ValueError if already attached.
-        """
+        """Atomically attach a WebSocket to a session."""
         lock = self._get_lock(session_id)
         async with lock:
             session = self._sessions.get(session_id)
@@ -169,7 +182,7 @@ class TerminalSessionManager:
             return session
 
     async def detach_websocket(self, session_id: str):
-        """Detach WebSocket from session (on disconnect)."""
+        """Detach the WebSocket from a session (on disconnect)."""
         lock = self._get_lock(session_id)
         async with lock:
             session = self._sessions.get(session_id)
@@ -189,31 +202,43 @@ terminal_manager = TerminalSessionManager()
 
 
 class RealPTYTerminal:
-    """PTY terminal with WebSocket independence."""
+    """PTY terminal bound to a Docker exec session."""
 
-    def __init__(self, project_id: str, websocket: Any, user_id: str, container_id: str):
+    def __init__(
+        self,
+        project_id: str,
+        websocket: Any,
+        user_id: str,
+        container_id: str,
+        session: TerminalSession | None = None,
+    ):
         self.project_id = project_id
         self.websocket = websocket
         self.user_id = user_id
         self.container_id = container_id
-        self.session: TerminalSession | None = None
+        self.session = session
         self._running = False
         self._docker_client = None
-        self._exec_id = None
+        self._exec_id: str | None = None
         self._socket = None
 
     async def connect(self) -> bool:
-        """Connect to terminal session."""
-        return await self._start_pty()
+        """Connect to the terminal session."""
+        started = await self._start_pty()
+        if started:
+            self._running = True
+        return started
 
     async def _start_pty(self) -> bool:
-        """Start PTY shell in Docker container."""
+        """Start a PTY shell inside the Docker container."""
         try:
+            import docker
+
             self._docker_client = docker.from_env()
 
             exec_resp = self._docker_client.api.exec_create(
                 self.container_id,
-                cmd="/bin/bash -i",
+                cmd=["/bin/bash", "-i"],
                 stdin=True,
                 stdout=True,
                 stderr=True,
@@ -224,37 +249,33 @@ class RealPTYTerminal:
             )
 
             self._exec_id = exec_resp.get("Id")
-
-            # Initial resize
-            if self.session and self._docker_client and self._exec_id:
+            if self.session is not None and self._exec_id:
+                self.session.exec_id = self._exec_id
                 self._docker_client.api.exec_resize(
                     self._exec_id, self.session.rows, self.session.cols
                 )
 
-            # Attach socket
             self._socket = self._docker_client.api.exec_attach(
                 self._exec_id,
                 detach_keys=False,
                 stream=True,
                 tty=True,
             )
-
             return True
 
         except Exception as e:
-            self.session.status = TerminalStatus.FAILED
-            await self._send_error("PTY_START_FAILED", str(e))
+            if self.session is not None:
+                self.session.status = TerminalStatus.FAILED
+            logger.error("pty_start_failed", error=str(e))
+            await self._send_error("PTY_START_FAILED", "Failed to start terminal")
             return False
 
     async def _send_message(self, msg_type: str, data: Any | None = None) -> bool:
-        """Send JSON message to WebSocket."""
-        if not self.session or not self.websocket:
+        """Send a JSON message to the WebSocket."""
+        if not self.websocket or self.websocket.client_state != WebSocketState.CONNECTED:
             return False
 
-        if self.websocket.client_state != WebSocketState.CONNECTED:
-            return False
-
-        message = {"type": msg_type}
+        message: dict[str, Any] = {"type": msg_type}
         if data is not None:
             if isinstance(data, str) and len(data.encode("utf-8")) > MAX_MESSAGE_BYTES:
                 data = data[:MAX_MESSAGE_BYTES]
@@ -267,23 +288,26 @@ class RealPTYTerminal:
             return False
 
     async def _send_error(self, code: str, message: str):
-        """Send error message."""
+        """Send an error message."""
         await self._send_message(TerminalMessage.ERROR, {"code": code, "message": message})
 
     async def handle_input(self, data: str):
-        """Write input to PTY."""
+        """Write input to the PTY."""
         if not self._running or not self._socket:
             return
 
         try:
             sock = self._socket._sock
-            if hasattr(sock, "send"):
-                sock.send(data.encode("utf-8", errors="replace"))
+            payload = data.encode("utf-8", errors="replace")
+            if hasattr(sock, "sendall"):
+                await asyncio.to_thread(sock.sendall, payload)
+            elif hasattr(sock, "send"):
+                await asyncio.to_thread(sock.send, payload)
         except Exception:
             pass
 
     async def handle_resize(self, cols: int, rows: int):
-        """Resize PTY via Docker API."""
+        """Resize the PTY via the Docker API."""
         if not self.session or not self._docker_client or not self._exec_id:
             return
 
@@ -291,7 +315,7 @@ class RealPTYTerminal:
         self.session.rows = rows
 
         try:
-            self._docker_client.api.exec_resize(self._exec_id, rows, cols)
+            await asyncio.to_thread(self._docker_client.api.exec_resize, self._exec_id, rows, cols)
             await self._send_message(TerminalMessage.STATUS, {"cols": cols, "rows": rows})
         except Exception:
             pass
@@ -301,7 +325,7 @@ class RealPTYTerminal:
         await self._send_message(TerminalMessage.PONG)
 
     async def stream_output(self):
-        """Stream PTY output to WebSocket."""
+        """Stream PTY output to the WebSocket without blocking the event loop."""
         if not self._socket:
             return
 
@@ -309,20 +333,23 @@ class RealPTYTerminal:
             sock = self._socket._sock
             while self._running:
                 try:
-                    data = sock.recv(4096)
-                    if data:
-                        text = data.decode("utf-8", errors="replace")
-                        await self._send_message(TerminalMessage.OUTPUT, text)
-                    else:
-                        break
-                except BlockingIOError:
+                    data = await asyncio.to_thread(sock.recv, 4096)
+                except (BlockingIOError, InterruptedError):
                     await asyncio.sleep(0.01)
                     continue
                 except OSError:
                     break
 
+                if not data:
+                    break
+
+                text = data.decode("utf-8", errors="replace")
+                await self._send_message(TerminalMessage.OUTPUT, text)
+
             await self._send_message(TerminalMessage.EXIT, {"code": 0})
 
+        except asyncio.CancelledError:
+            raise
         except Exception:
             pass
 
@@ -335,21 +362,23 @@ class RealPTYTerminal:
                 if not self._running:
                     break
 
-                await terminal_manager.update_activity(self.session.id)
+                if self.session is not None:
+                    await terminal_manager.update_activity(self.session.id)
 
                 try:
                     data = json.loads(msg)
-                    mtype = data.get("type")
-
-                    if mtype == TerminalMessage.INPUT:
-                        await self.handle_input(data.get("data", ""))
-                    elif mtype == TerminalMessage.RESIZE:
-                        await self.handle_resize(data.get("cols", 120), data.get("rows", 32))
-                    elif mtype == TerminalMessage.PING:
-                        await self.handle_ping()
-
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, TypeError):
                     await self._send_error("INVALID_MESSAGE", "Invalid JSON")
+                    continue
+
+                mtype = data.get("type")
+
+                if mtype == TerminalMessage.INPUT:
+                    await self.handle_input(data.get("data", ""))
+                elif mtype == TerminalMessage.RESIZE:
+                    await self.handle_resize(int(data.get("cols", 120)), int(data.get("rows", 32)))
+                elif mtype == TerminalMessage.PING:
+                    await self.handle_ping()
 
         except WebSocketDisconnect:
             pass
@@ -369,16 +398,14 @@ class RealPTYTerminal:
 
         if self._docker_client and self._exec_id:
             try:
-                self._docker_client.api.exec_kill(self._exec_id, signal.SIGTERM)
+                await asyncio.to_thread(
+                    self._docker_client.api.exec_kill, self._exec_id, signal.SIGTERM
+                )
             except Exception:
                 pass
 
-        if self.session:
-            # Don't remove session - let detach_websocket handle status
-            # Only close if this was the last connection
-            if not self.session.websocket_active:
-                self.session.status = TerminalStatus.CLOSED
-                await terminal_manager.remove_session(self.session.id)
+        if self.session is not None:
+            await terminal_manager.detach_websocket(self.session.id)
 
         if self.websocket and self.websocket.client_state == WebSocketState.CONNECTED:
             try:
@@ -392,7 +419,7 @@ router = APIRouter(prefix="/ws", tags=["websocket"])
 
 
 async def get_user_id(websocket: WebSocket) -> str | None:
-    """Extract and validate user from session."""
+    """Extract and validate the authenticated user from the session cookie."""
     session_id = websocket.cookies.get("session")
     if not session_id:
         return None
@@ -425,6 +452,22 @@ async def get_user_id(websocket: WebSocket) -> str | None:
         return None
 
 
+async def _resolve_sandbox_container(project_id: str) -> str | None:
+    """Return the Docker container for a project's sandbox, creating it if needed.
+
+    Returns None when Docker is unavailable - callers must fail closed.
+    """
+    try:
+        from rann_agent.execution.docker_sandbox import get_sandbox_manager
+
+        manager = get_sandbox_manager()
+        sandbox = await manager.ensure_running(project_id)
+        return sandbox.container_id
+    except Exception as e:
+        logger.warning("sandbox_unavailable", project_id=project_id, error=str(e))
+        return None
+
+
 @router.websocket("/projects/{project_id}/terminal")
 async def terminal_endpoint(
     websocket: WebSocket, project_id: str, user_id: str | None = Depends(get_user_id)
@@ -432,7 +475,7 @@ async def terminal_endpoint(
     """
     Real PTY WebSocket terminal.
 
-    URL: ws://api.rann.xyz/ws/projects/{project_id}/terminal
+    URL: ws://api.rann.xyz/ws/projects/{project_id}/terminal[?session_id=...]
 
     Protocol:
     - Input: {"type": "input", "data": "..."}
@@ -445,26 +488,72 @@ async def terminal_endpoint(
     await websocket.accept()
 
     if not user_id:
-        return await websocket.close()
+        await websocket.close(code=1008)  # Policy violation
+        return
 
     # Verify project ownership
     try:
         db = Database()
         project = (
             db._get_conn()
-            .execute("SELECT owner_id, sandbox_id FROM projects WHERE id = ?", (project_id,))
+            .execute("SELECT owner_id FROM projects WHERE id = ?", (project_id,))
             .fetchone()
         )
+    except Exception as e:
+        logger.error("terminal_project_lookup_failed", error=str(e))
+        project = None
 
-        if not project or project["owner_id"] != user_id:
-            return await websocket.close()
+    if not project or project["owner_id"] != user_id:
+        await websocket.close(code=1008)
+        return
 
-        container_id = project.get("sandbox_id") or project_id
+    container_id = await _resolve_sandbox_container(project_id)
+    if not container_id:
+        await websocket.send_text(
+            json.dumps(
+                {
+                    "type": TerminalMessage.ERROR,
+                    "data": {
+                        "code": "SANDBOX_UNAVAILABLE",
+                        "message": "Terminal requires a running Docker sandbox",
+                    },
+                }
+            )
+        )
+        await websocket.close(code=1011)
+        return
 
-    except Exception:
-        return await websocket.close()
+    # Attach to an existing session or create a new one
+    session: TerminalSession | None = None
+    requested_session_id = websocket.query_params.get("session_id")
+    if requested_session_id:
+        candidate = await terminal_manager.find_session(requested_session_id)
+        if candidate and candidate.user_id == user_id and candidate.project_id == project_id:
+            session = candidate
 
-    terminal = RealPTYTerminal(project_id, websocket, user_id, container_id)
+    try:
+        if session is None:
+            session = await terminal_manager.create_session(
+                user_id=user_id, project_id=project_id, container_id=container_id
+            )
+        elif session.container_id is None:
+            session.container_id = container_id
+        await terminal_manager.attach_websocket(session.id, websocket)
+    except ValueError as e:
+        await websocket.send_text(
+            json.dumps(
+                {
+                    "type": TerminalMessage.ERROR,
+                    "data": {"code": "TERMINAL_ALREADY_ATTACHED", "message": str(e)},
+                }
+            )
+        )
+        await websocket.close(code=1008)
+        return
+
+    terminal = RealPTYTerminal(
+        project_id, websocket, user_id, container_id=session.container_id, session=session
+    )
 
     try:
         if await terminal.connect():

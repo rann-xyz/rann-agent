@@ -5,8 +5,6 @@ SECURITY: This tool NO LONGER executes code directly.
 All execution routes through the ExecutionBackend abstraction.
 """
 
-import asyncio
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
@@ -39,11 +37,21 @@ class CodeExecTool(Tool):
 
     DEFAULT_WORKSPACE = Path.cwd()
 
-    def __init__(self, config, session_id: str | None = None):
+    def __init__(
+        self,
+        config,
+        session_id: str | None = None,
+        workspace_root: str | Path | None = None,
+        user_id: str | None = None,
+    ):
         self.config = config
-        self.workspace_root = self.DEFAULT_WORKSPACE.resolve()
+        if workspace_root is not None:
+            self.workspace_root = Path(workspace_root).expanduser().resolve()
+        else:
+            self.workspace_root = self.DEFAULT_WORKSPACE.resolve()
         self.guard = WorkspaceGuard(self.workspace_root)
         self.session_id = session_id
+        self.user_id = user_id
 
     async def execute(
         self,
@@ -58,8 +66,9 @@ class CodeExecTool(Tool):
         Always routes through backend for isolation.
         """
 
-        # Get server-derived user_id from session
-        user_id = await get_current_user_id(self.session_id)
+        # Server-derived identity (passed in by the authenticated request) or
+        # resolved from the server-side session store
+        user_id = self.user_id or await get_current_user_id(self.session_id)
         if not user_id:
             return ToolResult(
                 tool=self.name,
@@ -76,15 +85,9 @@ class CodeExecTool(Tool):
         policy = ExecutionPolicy()
         policy.resource_limits.timeout_seconds = timeout or 30
 
-        # Create Python execution command
+        # Build the argv directly: works in the container (no host temp file needed)
         if language == "python":
-            # Create temp file with code
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
-                f.write(code)
-                temp_path = f.name
-
-            command = ["python3", temp_path]
-            cleanup = f"rm -f {temp_path}"
+            command = ["python3", "-c", code]
         else:
             return ToolResult(
                 tool=self.name,
@@ -98,8 +101,9 @@ class CodeExecTool(Tool):
             user_id=user_id,
             run_id=run_id,
             workspace_id=workspace_id,
-            command=" ".join(command),  # Will be executed in container
+            command=command,
             policy=policy,
+            workspace_path=str(self.workspace_root),
         )
 
         try:
@@ -109,18 +113,13 @@ class CodeExecTool(Tool):
             # Submit to backend
             await backend.submit(job)
 
-            # Get result
+            # Wait for completion and get the result
             result = await backend.get_result(job_id)
-
-            # Add cleanup to result
-            output = result.stdout
-            if cleanup:
-                output += f"\n{cleanup}"
 
             return ToolResult(
                 tool=self.name,
                 success=result.success,
-                output=output,
+                output=result.stdout,
                 error=result.stderr if not result.success else None,
                 metadata={
                     "job_id": job_id,

@@ -6,12 +6,13 @@ Complete tool registration, discovery, enable/disable, metadata management.
 import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from rann_agent.utils.datetime_compat import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 import structlog
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 logger = structlog.get_logger()
 

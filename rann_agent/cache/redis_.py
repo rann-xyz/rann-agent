@@ -5,6 +5,8 @@ Optional backend — activates only when REDIS_URL is set in the environment.
 Falls back gracefully if Redis is unavailable.
 """
 
+from __future__ import annotations
+
 import json
 import os
 from typing import Any

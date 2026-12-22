@@ -8,12 +8,13 @@ Implements V3 Section 12 specification.
 import json
 import uuid
 from dataclasses import dataclass
-from rann_agent.utils.datetime_compat import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 import structlog
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 logger = structlog.get_logger()
 

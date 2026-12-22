@@ -4,8 +4,9 @@ Uses ChromaDB for efficient similarity search and retrieval.
 """
 
 import hashlib
-from rann_agent.utils.datetime_compat import UTC, datetime
 from typing import Any
+
+from rann_agent.utils.datetime_compat import UTC, datetime
 
 
 class VectorMemory:

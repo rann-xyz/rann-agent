@@ -2,15 +2,55 @@
 Web scraping and search tools with pluggable providers.
 """
 
+import ipaddress
 import os
+import socket
 from abc import ABC, abstractmethod
 from typing import Any
+from urllib.parse import urlparse
 
 import structlog
 
 from rann_agent.tools.registry import Tool, ToolResult
 
 logger = structlog.get_logger()
+
+
+def is_url_allowed(url: str) -> bool:
+    """Return True when ``url`` is a public http(s) URL.
+
+    Blocks loopback, private, link-local (cloud metadata), multicast and
+    reserved addresses to prevent SSRF from agent-controlled URLs.
+    """
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, parsed.port or 80, proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        return False
+
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            return False
+
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -507,8 +547,15 @@ class WebExtractTool(Tool):
         """Execute content extraction, delegating to the selected provider."""
         provider_name = provider or self._default_provider
         try:
+            blocked = [u for u in urls if not is_url_allowed(u)]
+            allowed = [u for u in urls if u not in blocked]
+
             extractor = get_extract_provider(provider_name)
-            results = await extractor.extract(urls, char_limit)
+            results = await extractor.extract(allowed, char_limit) if allowed else []
+            results.extend(
+                {"url": u, "error": "URL blocked: private or invalid address", "success": False}
+                for u in blocked
+            )
 
             output = "\n\n---\n\n".join(
                 f"# {r.get('title', r['url'])}\nURL: {r['url']}\n\n{r.get('content', r.get('error', ''))}"

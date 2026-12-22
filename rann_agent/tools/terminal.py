@@ -38,11 +38,21 @@ class TerminalTool(Tool):
 
     DEFAULT_WORKSPACE = Path.cwd()
 
-    def __init__(self, config, session_id: str | None = None):
+    def __init__(
+        self,
+        config,
+        session_id: str | None = None,
+        workspace_root: str | Path | None = None,
+        user_id: str | None = None,
+    ):
         self.config = config
-        self.workspace_root = self.DEFAULT_WORKSPACE.resolve()
+        if workspace_root is not None:
+            self.workspace_root = Path(workspace_root).expanduser().resolve()
+        else:
+            self.workspace_root = self.DEFAULT_WORKSPACE.resolve()
         self.guard = WorkspaceGuard(self.workspace_root)
         self.session_id = session_id  # Server-derived session ID
+        self.user_id = user_id  # Server-derived user identity
 
     async def execute(
         self,
@@ -57,8 +67,9 @@ class TerminalTool(Tool):
         Always routes through backend for isolation.
         """
 
-        # Get server-derived user_id from session (NOT from client)
-        user_id = await get_current_user_id(self.session_id)
+        # Server-derived identity (passed in by the authenticated request) or
+        # resolved from the server-side session store
+        user_id = self.user_id or await get_current_user_id(self.session_id)
         if not user_id:
             return ToolResult(
                 tool=self.name,
@@ -66,10 +77,10 @@ class TerminalTool(Tool):
                 error="Authentication required - no active session",
             ).to_dict()
 
-        # Validate workspace boundary
+        # Ensure the (server-provided) workspace exists
         try:
-            self.guard.validate_path(str(self.workspace_root))  # Validates path, raises on failure
-        except ValueError as e:
+            self.workspace_root.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
             return ToolResult(
                 tool=self.name,
                 success=False,
@@ -90,8 +101,9 @@ class TerminalTool(Tool):
             user_id=user_id,  # SERVER-DERIVED from session
             run_id=run_id,  # SERVER-GENERATED
             workspace_id=workspace_id,
-            command=command,  # Still needs validation but routed through backend
+            command=command,  # Routed through the execution backend
             policy=policy,
+            workspace_path=str(self.workspace_root),
         )
 
         try:
