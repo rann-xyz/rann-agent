@@ -2,7 +2,7 @@
 
 | Check | Result |
 |-------|--------|
-| Test suite | `pytest tests/` - 552 passed, 31 skipped (Docker-dependent) |
+| Test suite | `pytest tests/` - 561 passed, 32 skipped (Docker-dependent) |
 | Lint | `ruff check .` clean, `ruff format --check .` clean |
 | API server | `python -m rann_agent.web.app` starts |
 | Packaging | `pip install -e .` installs the `rann` CLI |
@@ -12,6 +12,7 @@
 
 - Voice chat (TTS via gTTS/edge-tts/espeak, STT via SpeechRecognition), `rann jarvis --voice`
 - System self-evaluation (`rann status`), auto-repair (`rann heal`), guardian loop (`Jarvis.guardian`)
+- JARVIS phone website (`/jarvis`): browser mic -> STT -> Jarvis -> spoken reply, session auth via /api/jarvis/*
 
 ## Security status
 

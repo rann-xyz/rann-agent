@@ -48,6 +48,21 @@ rann voice transcribe a.wav  # audio file -> text
 Voice needs `pip install gtts SpeechRecognition` (and `ffmpeg` for conversions;
 `sounddevice numpy` for the microphone).
 
+### JARVIS phone (website)
+
+```bash
+python -m rann_agent.web.app          # http://localhost:8000
+# open http://localhost:8000/jarvis
+```
+
+A telephone-style page: log in, press the green call button and speak — the
+browser records your voice, the server transcribes it, JARVIS answers out loud
+and both sides appear as bubbles. Typed messages work too. Needs a browser with
+microphone access (Chrome/Edge/Safari on localhost or HTTPS).
+
+API (session auth required): `POST /api/jarvis/text` `{message}`,
+`POST /api/jarvis/voice` (multipart `file`), `GET /api/jarvis/audio/{name}`.
+
 ### Start the Web API
 
 ```bash

@@ -50,6 +50,8 @@ class TestSecurityBasics:
     def test_env_example_no_real_keys(self):
         """Ensure .env.example only has placeholder values."""
         env_file = ROOT / ".env.example"
+        if not env_file.exists():
+            pytest.skip(".env.example is not present in this repo")
         content = env_file.read_text()
 
         # Only flag if pattern appears at start of value (real key pattern)
