@@ -12,7 +12,6 @@ ContainerExecutionBackend for production isolation.
 from __future__ import annotations
 
 import asyncio
-import shlex
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +24,7 @@ from rann_agent.execution import (
     ExecutionPolicy,
     ExecutionResult,
     ExecutionStatus,
+    kill_process_tree,
 )
 
 logger = structlog.get_logger(__name__)
@@ -129,10 +129,8 @@ class FakeContainerBackend(ExecutionBackend):
             try:
                 cmd = job.command
                 if isinstance(cmd, str):
-                    try:
-                        cmd = shlex.split(cmd)
-                    except ValueError:
-                        cmd = [cmd]
+                    # Shell syntax (pipes, &&, ;) is expected in terminal commands.
+                    cmd = ["/bin/sh", "-c", cmd]
 
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
@@ -140,42 +138,51 @@ class FakeContainerBackend(ExecutionBackend):
                     stderr=asyncio.subprocess.PIPE,
                     env=env,
                     cwd=str(workspace),
+                    start_new_session=True,
                 )
 
                 self._processes[job.job_id] = proc
 
+                communicate = asyncio.ensure_future(proc.communicate())
                 try:
                     stdout, stderr = await asyncio.wait_for(
-                        proc.communicate(),
+                        asyncio.shield(communicate),
                         timeout=job.policy.resource_limits.timeout_seconds,
                     )
-
-                    stdout = stdout.decode(errors="replace")[
-                        : job.policy.resource_limits.max_output_bytes
-                    ]
-                    stderr = stderr.decode(errors="replace")[
-                        : job.policy.resource_limits.max_output_bytes
-                    ]
-
-                    job.exit_code = proc.returncode
-                    job.stdout = stdout
-                    job.stderr = stderr
-                    if job.status == ExecutionStatus.CANCELLED:
-                        job.killed = True
-                    else:
-                        job.status = (
-                            ExecutionStatus.COMPLETED
-                            if proc.returncode == 0
-                            else ExecutionStatus.FAILED
-                        )
-
                 except asyncio.TimeoutError:
-                    proc.kill()
-                    await proc.wait()
+                    # Kill the process group: children keep the pipes open
+                    kill_process_tree(proc)
+                    try:
+                        stdout, stderr = await asyncio.wait_for(communicate, timeout=5)
+                    except asyncio.TimeoutError:
+                        communicate.cancel()
+                        stdout, stderr = b"", b""
                     job.status = ExecutionStatus.TIMEOUT
                     job.killed = True
                     job.exit_code = -1
                     job.stderr = "Process killed due to timeout"
+
+                stdout = stdout.decode(errors="replace")[
+                    : job.policy.resource_limits.max_output_bytes
+                ]
+                stderr = stderr.decode(errors="replace")[
+                    : job.policy.resource_limits.max_output_bytes
+                ]
+
+                job.stdout = stdout
+                job.stderr = stderr
+                if job.status == ExecutionStatus.TIMEOUT:
+                    pass  # finalised by the timeout handler above
+                elif job.status == ExecutionStatus.CANCELLED:
+                    job.killed = True
+                    job.exit_code = proc.returncode
+                else:
+                    job.exit_code = proc.returncode
+                    job.status = (
+                        ExecutionStatus.COMPLETED
+                        if proc.returncode == 0
+                        else ExecutionStatus.FAILED
+                    )
 
             except Exception as e:
                 job.status = ExecutionStatus.FAILED
@@ -250,7 +257,7 @@ class FakeContainerBackend(ExecutionBackend):
         proc = self._processes.get(job_id)
         if proc:
             try:
-                proc.kill()
+                kill_process_tree(proc)
                 await proc.wait()
             except Exception:
                 pass

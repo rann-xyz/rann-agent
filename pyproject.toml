@@ -59,6 +59,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+voice = [
+    "gtts>=2.5.0",
+    "SpeechRecognition>=3.10.0",
+    "edge-tts>=6.1.0",
+]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",

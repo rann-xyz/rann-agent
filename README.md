@@ -34,6 +34,20 @@ export LLM_MODEL=gpt-4o-mini
 
 Or switch provider in `config.yaml` (`agent.llm.provider: anthropic | openai | ollama | custom`).
 
+### JARVIS mode: voice, self-evaluation, self-healing
+
+```bash
+rann status                  # evaluate the system (health report, exit 1 if unhealthy)
+rann heal                    # diagnose + auto-repair (add --install for voice deps)
+rann jarvis                  # chat: "status sistem", "perbaiki sistem", or any task
+rann jarvis --voice          # voice chat (speech-to-text + text-to-speech)
+rann voice say "Hello"       # text -> audio file
+rann voice transcribe a.wav  # audio file -> text
+```
+
+Voice needs `pip install gtts SpeechRecognition` (and `ffmpeg` for conversions;
+`sounddevice numpy` for the microphone).
+
 ### Start the Web API
 
 ```bash

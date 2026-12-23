@@ -516,6 +516,7 @@ from rann_agent.cli.commands import (
     register_stats,
     register_task_commands,
 )
+from rann_agent.cli.jarvis_commands import register_jarvis_commands
 
 register_shell(cli)
 register_task_commands(task)
@@ -525,6 +526,7 @@ register_project_commands(cli)
 register_serve(cli)
 register_context_commands(cli)
 register_stats(cli)
+register_jarvis_commands(cli)
 
 
 if __name__ == "__main__":

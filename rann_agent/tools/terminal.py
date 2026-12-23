@@ -29,7 +29,7 @@ class TerminalTool(Tool):
     """Execute shell commands through isolated execution backend."""
 
     name = "terminal"
-    description = "Execute shell commands (bash) within workspace - routes through ExecutionBackend"
+    description = "Run a shell command in the workspace (pipes, &&, ; supported) - routes through ExecutionBackend"
     parameters = {
         "command": {"type": "string", "required": True},
         "timeout": {"type": "integer", "default": 60},
