@@ -17,10 +17,13 @@ os.environ["HOME"] = _TEST_HOME
 os.environ.setdefault("ENVIRONMENT", "development")
 os.environ["RANN_DB_PATH"] = str(Path(_TEST_HOME) / "rann.db")
 
-# Set mock API keys BEFORE importing anything that reads them
-os.environ.setdefault("ANTHROPIC_API_KEY", "test-anthropic-key")
-os.environ.setdefault("OPENAI_API_KEY", "test-openai-key")
-os.environ.setdefault("OLLAMA_HOST", "http://localhost:11434")
+# Set mock API keys BEFORE importing anything that reads them.
+# These are forced (not setdefault) so tests never call a real LLM endpoint.
+os.environ["ANTHROPIC_API_KEY"] = "test-anthropic-key"
+os.environ["OPENAI_API_KEY"] = "test-openai-key"
+os.environ["OLLAMA_HOST"] = "http://localhost:11434"
+for _key in ("LLM_API_KEY", "CUSTOM_API_KEY", "LLM_API_BASE", "LLM_MODEL"):
+    os.environ.pop(_key, None)
 
 
 @pytest.fixture(autouse=True)

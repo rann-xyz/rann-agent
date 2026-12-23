@@ -340,7 +340,11 @@ async def agent_websocket(
     _agent_websockets[session_id].append(websocket)
 
     try:
-        async for message in websocket:
+        while True:
+            try:
+                message = await websocket.receive_text()
+            except WebSocketDisconnect:
+                break
             data = json.loads(message)
             msg_type = data.get("type")
 

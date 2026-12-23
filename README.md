@@ -22,6 +22,18 @@ python -m venv venv && source venv/bin/activate
 pip install -e .
 ```
 
+### Configure the LLM
+
+RANN works with any OpenAI-compatible endpoint (default provider `custom`):
+
+```bash
+export LLM_API_BASE=https://api.openai.com/v1
+export LLM_API_KEY=sk-...
+export LLM_MODEL=gpt-4o-mini
+```
+
+Or switch provider in `config.yaml` (`agent.llm.provider: anthropic | openai | ollama | custom`).
+
 ### Start the Web API
 
 ```bash

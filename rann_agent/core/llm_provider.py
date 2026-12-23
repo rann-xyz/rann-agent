@@ -49,21 +49,62 @@ class AnthropicProvider(BaseLLMProvider):
         self.temperature = kwargs.get("temperature", 0.7)
         self.max_tokens = kwargs.get("max_tokens", 8192)
 
-    async def complete(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+    async def complete(
+        self, messages: list[dict[str, Any]], tools: list[dict] | None = None
+    ) -> dict[str, Any]:
+        # Anthropic takes the system prompt as a top-level argument, not a message role.
+        system_parts = [m["content"] for m in messages if m.get("role") == "system"]
+        chat_messages = [m for m in messages if m.get("role") != "system"]
+
+        kwargs: dict[str, Any] = {}
+        if system_parts:
+            kwargs["system"] = "\n\n".join(system_parts)
+        if tools:
+            kwargs["tools"] = [
+                {
+                    "name": tool.get("function", tool).get("name"),
+                    "description": tool.get("function", tool).get("description", ""),
+                    "input_schema": tool.get("function", tool).get(
+                        "parameters", {"type": "object", "properties": {}}
+                    ),
+                }
+                for tool in tools
+            ]
+
         response = await self.client.messages.create(
             model=self.model,
             max_tokens=self.max_tokens,
             temperature=self.temperature,
-            messages=messages,
+            messages=chat_messages,
+            **kwargs,
         )
-        return {
-            "content": response.content[0].text,
+
+        content_text = ""
+        tool_calls = []
+        for block in response.content:
+            block_type = getattr(block, "type", None)
+            if block_type == "text":
+                content_text += block.text
+            elif block_type == "tool_use":
+                tool_calls.append(
+                    {
+                        "id": block.id,
+                        "name": block.name,
+                        "parameters": dict(block.input or {}),
+                    }
+                )
+
+        result: dict[str, Any] = {
+            "content": content_text,
             "usage": {
                 "input_tokens": response.usage.input_tokens,
                 "output_tokens": response.usage.output_tokens,
             },
             "model": response.model,
         }
+        if tool_calls:
+            result["tool_calls"] = tool_calls
+        return result
 
     async def stream(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
         async with self.client.messages.stream(
@@ -91,21 +132,42 @@ class OpenAIProvider(BaseLLMProvider):
         self.temperature = kwargs.get("temperature", 0.7)
         self.max_tokens = kwargs.get("max_tokens", 8192)
 
-    async def complete(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+    async def complete(
+        self, messages: list[dict[str, Any]], tools: list[dict] | None = None
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {}
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
+
         response = await self.client.chat.completions.create(
             model=self.model,
             messages=messages,
             temperature=self.temperature,
             max_tokens=self.max_tokens,
+            **kwargs,
         )
-        return {
-            "content": response.choices[0].message.content,
+        message = response.choices[0].message
+        result: dict[str, Any] = {
+            "content": message.content or "",
             "usage": {
                 "prompt_tokens": response.usage.prompt_tokens,
                 "completion_tokens": response.usage.completion_tokens,
             },
             "model": response.model,
         }
+        if getattr(message, "tool_calls", None):
+            import json as _json
+
+            result["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "name": tc.function.name,
+                    "parameters": _json.loads(tc.function.arguments or "{}"),
+                }
+                for tc in message.tool_calls
+            ]
+        return result
 
     async def stream(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
         stream = await self.client.chat.completions.create(
@@ -126,21 +188,40 @@ class OllamaProvider(BaseLLMProvider):
         self.host = host
         self.temperature = kwargs.get("temperature", 0.7)
 
-    async def complete(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+    async def complete(
+        self, messages: list[dict[str, Any]], tools: list[dict] | None = None
+    ) -> dict[str, Any]:
         import aiohttp
 
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "options": {"temperature": self.temperature},
+        }
+        if tools:
+            payload["tools"] = tools
+
         async with aiohttp.ClientSession() as session:
-            async with session.post(
-                f"{self.host}/api/chat",
-                json={
-                    "model": self.model,
-                    "messages": messages,
-                    "stream": False,
-                    "options": {"temperature": self.temperature},
-                },
-            ) as resp:
+            async with session.post(f"{self.host}/api/chat", json=payload) as resp:
                 result = await resp.json()
-                return {"content": result["message"]["content"], "usage": {}, "model": self.model}
+                message = result.get("message", {})
+                out: dict[str, Any] = {
+                    "content": message.get("content", ""),
+                    "usage": {},
+                    "model": self.model,
+                }
+                tool_calls = message.get("tool_calls") or []
+                if tool_calls:
+                    out["tool_calls"] = [
+                        {
+                            "id": tc.get("id") or f"call_{i}",
+                            "name": tc.get("function", {}).get("name"),
+                            "parameters": tc.get("function", {}).get("arguments") or {},
+                        }
+                        for i, tc in enumerate(tool_calls)
+                    ]
+                return out
 
     async def stream(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
         import aiohttp
@@ -221,15 +302,26 @@ class CustomProvider(BaseLLMProvider):
                     raise RuntimeError(f"API error {resp.status}: {text}")
                 result = await resp.json()
                 message = result["choices"][0]["message"]
+                raw_usage = result.get("usage", {}) or {}
                 response = {
                     "content": message.get("content", ""),
-                    "usage": result.get("usage", {}),
+                    "usage": {
+                        "input_tokens": raw_usage.get(
+                            "prompt_tokens", raw_usage.get("input_tokens", 0)
+                        ),
+                        "output_tokens": raw_usage.get(
+                            "completion_tokens", raw_usage.get("output_tokens", 0)
+                        ),
+                        "prompt_tokens": raw_usage.get("prompt_tokens", 0),
+                        "completion_tokens": raw_usage.get("completion_tokens", 0),
+                    },
                     "model": result.get("model", self.model),
                 }
 
                 if message.get("tool_calls"):
                     response["tool_calls"] = [
                         {
+                            "id": tc.get("id") or f"call_{i}",
                             "name": tc.get("function", {}).get("name") or tc.get("name"),
                             "parameters": (
                                 json.loads(tc.get("function", {}).get("arguments", "{}"))
@@ -237,7 +329,7 @@ class CustomProvider(BaseLLMProvider):
                                 else tc.get("function", {}).get("arguments", {})
                             ),
                         }
-                        for tc in message["tool_calls"]
+                        for i, tc in enumerate(message["tool_calls"])
                     ]
                 elif "tool_call" in message:
                     tc = message["tool_call"]

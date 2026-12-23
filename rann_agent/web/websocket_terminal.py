@@ -358,7 +358,12 @@ class RealPTYTerminal:
         reader_task = asyncio.create_task(self.stream_output())
 
         try:
-            async for msg in self.websocket:
+            while True:
+                try:
+                    msg = await self.websocket.receive_text()
+                except WebSocketDisconnect:
+                    break
+
                 if not self._running:
                     break
 

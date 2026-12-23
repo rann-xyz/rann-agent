@@ -28,7 +28,9 @@ class FileReadTool(Tool):
     def __init__(self, config, workspace_root: Path | None = None):
         self.config = config
         self.max_size = config.tools.files.get("max_file_size", 10485760)
-        self.workspace_root = (workspace_root or Path.cwd()).resolve()
+        self.workspace_root = (
+            Path(workspace_root).expanduser().resolve() if workspace_root else Path.cwd().resolve()
+        )
         self.guard = WorkspaceGuard(self.workspace_root)
 
     async def execute(
@@ -104,7 +106,9 @@ class FileWriteTool(Tool):
 
     def __init__(self, config, workspace_root: Path | None = None):
         self.config = config
-        self.workspace_root = (workspace_root or Path.cwd()).resolve()
+        self.workspace_root = (
+            Path(workspace_root).expanduser().resolve() if workspace_root else Path.cwd().resolve()
+        )
         self.guard = WorkspaceGuard(self.workspace_root)
 
     async def execute(self, path: str, content: str, **kwargs) -> dict[str, Any]:
@@ -151,7 +155,9 @@ class FileDeleteTool(Tool):
 
     def __init__(self, config, workspace_root: Path | None = None):
         self.config = config
-        self.workspace_root = (workspace_root or Path.cwd()).resolve()
+        self.workspace_root = (
+            Path(workspace_root).expanduser().resolve() if workspace_root else Path.cwd().resolve()
+        )
         self.guard = WorkspaceGuard(self.workspace_root)
 
     async def execute(self, path: str, **kwargs) -> dict[str, Any]:
@@ -197,7 +203,9 @@ class FileSearchTool(Tool):
 
     def __init__(self, config, workspace_root: Path | None = None):
         self.config = config
-        self.workspace_root = (workspace_root or Path.cwd()).resolve()
+        self.workspace_root = (
+            Path(workspace_root).expanduser().resolve() if workspace_root else Path.cwd().resolve()
+        )
         self.guard = WorkspaceGuard(self.workspace_root)
 
     async def execute(

@@ -4,6 +4,7 @@ Core Agent Implementation
 
 import asyncio
 import copy
+import os
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -12,6 +13,7 @@ import structlog
 from rann_agent.core.config import Config
 from rann_agent.core.context import Context
 from rann_agent.core.llm_provider import LLMProvider
+from rann_agent.core.prompts import build_system_prompt
 from rann_agent.intelligence.self_improvement import SelfCorrection
 from rann_agent.memory.manager import MemoryManager
 from rann_agent.orchestration.coordinator import Coordinator
@@ -32,6 +34,8 @@ class Agent:
         model: str | None = None,
         tools: list[str] | None = None,
         memory: bool = True,
+        workspace_root: str | None = None,
+        user_id: str | None = None,
     ):
         """
         Initialize the agent
@@ -55,8 +59,10 @@ class Agent:
 
         # Initialize components
         self.llm = LLMProvider(self.config)
-        self.tools = ToolRegistry(self.config)
-        self.memory = MemoryManager(self.config) if memory else None
+        self.workspace_root = workspace_root
+        self.user_id = user_id
+        self.tools = ToolRegistry(self.config, workspace_root=workspace_root, user_id=user_id)
+        self.memory = MemoryManager(self.config, user_id=user_id) if memory else None
         self.coordinator = (
             Coordinator(self.config, self) if self.config.agent.orchestration.enabled else None
         )
@@ -94,6 +100,7 @@ class Agent:
 
         # Initialize session
         self.session_id = self._generate_session_id()
+        self.context.add_system_message(self._build_system_prompt())
         self.context.add_user_message(goal, context)
 
         # Load memory
@@ -170,20 +177,48 @@ class Agent:
         async for token in self.llm.stream(self.context.get_messages()):
             yield token
 
+    def _build_system_prompt(self) -> str:
+        """System prompt describing the agent, its workspace and its tools."""
+        return build_system_prompt(
+            self.workspace_root or os.getcwd(), [t.name for t in self.tools.get_enabled()]
+        )
+
+    @staticmethod
+    def _format_tool_result(result: dict[str, Any], max_chars: int = 12000) -> str:
+        """Format a tool result for a tool-role message."""
+        lines = [f"success: {bool(result.get('success'))}"]
+        if result.get("output"):
+            lines.append(f"output:\n{result['output']}")
+        if result.get("error"):
+            lines.append(f"error:\n{result['error']}")
+        text = "\n".join(lines)
+        if len(text) > max_chars:
+            text = text[:max_chars] + "\n...[truncated]"
+        return text
+
     async def _execute_turn(self) -> dict[str, Any]:
         """Execute one conversation turn"""
         messages = self.context.get_messages()
 
-        # Call LLM with retry logic
-        response = await self.llm.complete_with_retry(messages)
+        # Call LLM with retry logic (tools enabled for function calling)
+        response = await self.llm.complete_with_retry(messages, tools=self.tools.get_definitions())
 
         # Parse tool calls
         tool_calls = self._extract_tool_calls(response)
 
         # Execute tools (parallel if possible)
         if tool_calls:
+            for index, call in enumerate(tool_calls):
+                if not call.get("id"):
+                    call["id"] = f"call_{index}"
+            self.context.add_assistant_tool_calls(tool_calls)
+
             tool_results = await self._execute_tools(tool_calls)
-            self.context.add_tool_results(tool_results)
+
+            for call, result in zip(tool_calls, tool_results, strict=False):
+                self.context.add_tool_message(
+                    call["id"], call.get("name", "unknown"), self._format_tool_result(result)
+                )
             return {"done": False, "tool_results": tool_results}
 
         # No more tool calls, we're done

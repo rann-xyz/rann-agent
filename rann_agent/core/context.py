@@ -63,9 +63,61 @@ class Context:
 
         return "\n\n".join(formatted)
 
-    def get_messages(self) -> list[dict[str, str]]:
-        """Get messages in LLM API format"""
-        return [{"role": msg.role, "content": msg.content} for msg in self.messages]
+    def add_tool_message(self, tool_call_id: str, name: str, content: str):
+        """Add a tool result message (OpenAI tool-call protocol)."""
+        self.messages.append(
+            Message(
+                role="tool",
+                content=content,
+                metadata={"tool_call_id": tool_call_id, "name": name},
+            )
+        )
+
+    def add_assistant_tool_calls(self, tool_calls: list[dict[str, Any]]):
+        """Record the assistant turn that requested tool calls."""
+        self.messages.append(
+            Message(role="assistant", content="", metadata={"tool_calls": tool_calls})
+        )
+
+    def get_messages(self) -> list[dict[str, Any]]:
+        """Get messages in LLM API format (OpenAI tool-calling compatible)."""
+        import json
+
+        result: list[dict[str, Any]] = []
+        for msg in self.messages:
+            if msg.role == "assistant" and msg.metadata.get("tool_calls"):
+                serialized = []
+                for tool_call in msg.metadata["tool_calls"]:
+                    arguments = tool_call.get("arguments")
+                    if arguments is None:
+                        arguments = json.dumps(tool_call.get("parameters") or {})
+                    elif not isinstance(arguments, str):
+                        arguments = json.dumps(arguments)
+                    serialized.append(
+                        {
+                            "id": tool_call.get("id") or "call_0",
+                            "type": "function",
+                            "function": {
+                                "name": tool_call.get("name"),
+                                "arguments": arguments,
+                            },
+                        }
+                    )
+                result.append(
+                    {"role": "assistant", "content": msg.content or None, "tool_calls": serialized}
+                )
+            elif msg.role == "tool":
+                result.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": msg.metadata.get("tool_call_id") or "call_0",
+                        "name": msg.metadata.get("name"),
+                        "content": msg.content,
+                    }
+                )
+            else:
+                result.append({"role": msg.role, "content": msg.content})
+        return result
 
     def get_context_length(self) -> int:
         """Estimate context length in characters"""

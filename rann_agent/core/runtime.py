@@ -7,6 +7,7 @@ As required by MASTER PROMPT Section 6, 7, 8, 14, 23-24.
 
 import asyncio
 import copy
+import os
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -25,6 +26,7 @@ from rann_agent.core.exceptions import (
 )
 from rann_agent.core.lifecycle import AgentLifecycle
 from rann_agent.core.llm_provider import LLMProvider
+from rann_agent.core.prompts import build_system_prompt
 from rann_agent.core.state import AgentState
 from rann_agent.core.verification import (
     VerificationEngine,
@@ -197,6 +199,7 @@ class RuntimeAgent:
                 # ANALYZING
                 self._set_state(AgentState.ANALYZING)
                 self.context = Context()
+                self.context.add_system_message(self._build_system_prompt())
                 self.context.add_user_message(goal, context)
 
                 lifecycle.events.emit(
@@ -451,6 +454,12 @@ class RuntimeAgent:
                     "turns": turn,
                 }
 
+            # Record the assistant turn that requested the tool calls (OpenAI protocol)
+            for index, tool_call in enumerate(tool_calls):
+                if not tool_call.get("id"):
+                    tool_call["id"] = f"call_{turn}_{index}"
+            self.context.add_assistant_tool_calls(tool_calls)
+
             # VERIFYING (tool execution complete, check results)
             self._set_state(AgentState.VERIFYING)
 
@@ -493,8 +502,11 @@ class RuntimeAgent:
                     result = {"success": False, "error": str(e), "tool": tool_name}
 
                 tool_results.append(result)
-
-            self.context.add_tool_results(tool_results)
+                self.context.add_tool_message(
+                    tool_call["id"],
+                    tool_name,
+                    self._format_tool_result(result),
+                )
 
             lifecycle.events.emit(
                 lifecycle.events.create_event(
@@ -510,6 +522,24 @@ class RuntimeAgent:
                 break
 
         return {"done": False, "turns": turn, "tool_results": tool_results}
+
+    def _build_system_prompt(self) -> str:
+        """System prompt describing the agent, its workspace and its tools."""
+        workspace = self.workspace_root or os.getcwd()
+        return build_system_prompt(workspace, [tool.name for tool in self.tools.get_enabled()])
+
+    @staticmethod
+    def _format_tool_result(result: dict[str, Any], max_chars: int = 12000) -> str:
+        """Format a tool result for a tool-role message."""
+        lines = [f"success: {bool(result.get('success'))}"]
+        if result.get("output"):
+            lines.append(f"output:\n{result['output']}")
+        if result.get("error"):
+            lines.append(f"error:\n{result['error']}")
+        text = "\n".join(lines)
+        if len(text) > max_chars:
+            text = text[:max_chars] + "\n...[truncated]"
+        return text
 
     async def _verify_result(
         self, result: dict[str, Any], lifecycle: AgentLifecycle
