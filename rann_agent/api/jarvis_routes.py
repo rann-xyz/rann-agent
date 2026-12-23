@@ -10,6 +10,7 @@ Routes:
 from __future__ import annotations
 
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -21,6 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 
 from rann_agent.api.jarvis_html import JARVIS_HTML
 from rann_agent.auth.router import AuthUser, require_auth
+from rann_agent.core.diagnostics import workspace_root
 from rann_agent.jarvis import Jarvis
 from rann_agent.voice import VoiceError, VoiceIO
 
@@ -31,6 +33,26 @@ router = APIRouter(tags=["jarvis"])
 AUDIO_DIR = Path(tempfile.gettempdir()) / "rann_jarvis_audio"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_REPLY_CHARS = 1500
+
+_JARVIS_LOCK = threading.Lock()
+_JARVIS_CACHE: dict[str, Jarvis] = {}
+
+
+def _jarvis_for(user_id: str) -> Jarvis:
+    """Return a cached Jarvis bound to the user's own workspace.
+
+    Every user gets ``<workspace_root>/jarvis-<user_id>`` so the agent never
+    works in (or writes to) the server's own directory, and consecutive
+    messages share one conversation history.
+    """
+    with _JARVIS_LOCK:
+        jarvis = _JARVIS_CACHE.get(user_id)
+        if jarvis is None:
+            workspace = Path(workspace_root()) / f"jarvis-{user_id}"
+            workspace.mkdir(parents=True, exist_ok=True)
+            jarvis = Jarvis(workspace_root=str(workspace), user_id=user_id)
+            _JARVIS_CACHE[user_id] = jarvis
+        return jarvis
 
 
 def _audio_dir() -> Path:
@@ -70,7 +92,7 @@ async def jarvis_text(payload: dict[str, Any], user: AuthUser = Depends(require_
     if not message:
         raise HTTPException(status_code=400, detail="message is required")
 
-    jarvis = Jarvis(workspace_root=None, user_id=user.id)
+    jarvis = _jarvis_for(user.id)
     reply = await jarvis.ask(message)
 
     voice = VoiceIO(lang=str(payload.get("lang") or "id"))
@@ -115,7 +137,7 @@ async def jarvis_voice(
             "audio": None,
         }
 
-    jarvis = Jarvis(workspace_root=None, user_id=user.id)
+    jarvis = _jarvis_for(user.id)
     try:
         reply = await jarvis.ask(transcript)
     except Exception as exc:  # noqa: BLE001

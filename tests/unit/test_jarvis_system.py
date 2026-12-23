@@ -100,12 +100,29 @@ class TestJarvisRouting:
 
     async def test_ask_agent_delegates(self):
         class FakeAgent:
-            async def execute(self, text):
+            async def execute(self, text, context=None):
                 return {"done": True, "output": f"agent handled: {text}"}
 
         jarvis = Jarvis()
         jarvis._agent = FakeAgent()
         assert await jarvis.ask("hello world") == "agent handled: hello world"
+
+    async def test_conversation_history_is_passed_to_agent(self):
+        seen: list[dict] = []
+
+        class RecordingAgent:
+            async def execute(self, text, context=None):
+                seen.append({"text": text, "context": context})
+                return {"output": f"answer to {text}"}
+
+        jarvis = Jarvis()
+        jarvis._agent = RecordingAgent()
+        await jarvis.ask("first question")
+        await jarvis.ask("second question")
+
+        assert seen[0]["context"] is None
+        assert "first question" in seen[1]["context"]
+        assert "answer to first question" in seen[1]["context"]
 
 
 class TestVoiceHooks:

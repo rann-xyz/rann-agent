@@ -89,6 +89,19 @@ class TestJarvisText:
 
 
 class TestJarvisVoice:
+    def test_garbage_audio_returns_422(self, client):
+        response = client.post(
+            "/auth/register", json={"email": "garbage@example.com", "password": "Password123!"}
+        )
+        assert response.status_code == 200, response.text
+
+        response = client.post(
+            "/api/jarvis/voice",
+            files={"file": ("speech.webm", b"\x00\x01not-audio" * 20, "audio/webm")},
+            data={"lang": "id"},
+        )
+        assert response.status_code == 422
+
     def test_voice_roundtrip(self, auth_client, monkeypatch):
         import rann_agent.api.jarvis_routes as routes
 
@@ -114,3 +127,17 @@ class TestJarvisVoice:
     def test_audio_path_traversal_blocked(self, auth_client):
         response = auth_client.get("/api/jarvis/audio/..%2F..%2Fetc%2Fpasswd")
         assert response.status_code == 404
+
+
+class TestJarvisWorkspace:
+    def test_agent_workspace_is_per_user(self, auth_client):
+        import rann_agent.api.jarvis_routes as routes
+
+        user_id = auth_client.get("/auth/session").json()["user"]["id"]
+        jarvis = routes._jarvis_for(user_id)
+
+        workspace = Path(jarvis.workspace_root)
+        assert workspace.name == f"jarvis-{user_id}"
+        assert workspace.is_dir()
+        assert workspace != Path.cwd()
+        assert routes._jarvis_for(user_id) is jarvis  # cached per user

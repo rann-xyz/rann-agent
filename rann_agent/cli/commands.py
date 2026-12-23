@@ -48,7 +48,12 @@ def register_shell(cli):
         budget = Budget(max_tokens=50000, max_turns=max_iterations)
 
         # Shared agent for conversation continuity
-        agent = RuntimeAgent(budget=budget, config=config)
+        agent = RuntimeAgent(
+            budget=budget,
+            config=config,
+            workspace_root=str(workspace),
+            user_id="cli",
+        )
 
         async def run_task(task: str) -> dict:
             return await agent.execute(task)
@@ -121,7 +126,12 @@ def register_task_commands(task_group):
 
             config = Config()
             budget = Budget(max_tokens=50000, max_turns=max_iterations)
-            agent = RuntimeAgent(budget=budget, config=config)
+            agent = RuntimeAgent(
+                budget=budget,
+                config=config,
+                workspace_root=str(Path.cwd()),
+                user_id="cli",
+            )
 
             async def do_retry():
                 return await agent.execute(goal)
@@ -151,8 +161,7 @@ def register_task_commands(task_group):
             if not force:
                 click.confirm(f"Delete task '{goal}'?", abort=True)
 
-            db._get_conn().execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
-            db._get_conn().commit()
+            db.delete_task(task_id)
             click.echo(f"✅ Deleted: {task_id}")
 
         except click.Abort:
@@ -177,10 +186,10 @@ def register_task_commands(task_group):
                 click.echo(f"Task already {state}: {task_id}")
                 return
 
-            db._get_conn().execute(
-                "UPDATE tasks SET state = 'cancelled' WHERE task_id = ?", (task_id,)
-            )
-            db._get_conn().commit()
+            conn = db._get_conn()
+            conn.execute("UPDATE tasks SET state = 'cancelled' WHERE task_id = ?", (task_id,))
+            conn.commit()
+            conn.close()
             click.echo(f"✅ Cancelled: {task_id}")
 
         except Exception as e:

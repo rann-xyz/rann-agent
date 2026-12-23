@@ -54,7 +54,22 @@ class Jarvis:
         self.voice = voice
         self.allow_install = allow_install
         self.on_event = on_event or (lambda kind, data: None)
+        self.history: list[dict[str, str]] = []
         self._agent = None
+
+    # -- conversation history ----------------------------------------------
+    def _history_context(self, limit: int = 6) -> str | None:
+        """Render recent turns so the agent keeps the conversation going."""
+        if not self.history:
+            return None
+        lines = [f"{item['role']}: {item['text']}" for item in self.history[-limit:]]
+        return "Recent conversation:\n" + "\n".join(lines)
+
+    def _record(self, user_text: str, reply: str) -> None:
+        self.history.append({"role": "user", "text": (user_text or "")[:500]})
+        self.history.append({"role": "assistant", "text": (reply or "")[:500]})
+        if len(self.history) > 16:
+            self.history = self.history[-16:]
 
     # -- capabilities -------------------------------------------------------
     def status(self) -> dict[str, Any]:
@@ -115,9 +130,11 @@ class Jarvis:
             return format_report(report)
 
         agent = self._agent_instance()
-        result = await agent.execute(text)
+        context = self._history_context()
+        result = await agent.execute(text, context=context)
         output = result.get("output") or result.get("error") or "(no output)"
         self.on_event("agent", result)
+        self._record(text, output)
         return output
 
     # -- voice helpers ------------------------------------------------------

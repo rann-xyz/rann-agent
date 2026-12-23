@@ -461,6 +461,7 @@ class LLMProvider:
     ) -> dict[str, Any]:
         max_attempts = self.config.agent.llm.retry["max_attempts"]
         backoff = self.config.agent.llm.retry["backoff_multiplier"]
+        errors: list[str] = []
 
         for attempt in range(max_attempts):
             try:
@@ -469,6 +470,7 @@ class LLMProvider:
                     return result
                 return result
             except Exception as e:
+                errors.append(f"primary: {e}")
                 logger.warning("llm_primary_failed", attempt=attempt + 1, error=str(e))
                 if attempt < max_attempts - 1:
                     await asyncio.sleep(backoff**attempt)
@@ -480,9 +482,10 @@ class LLMProvider:
                 logger.info("trying_fallback", fallback_index=i)
                 return await fallback.complete(messages, tools=tools)
             except Exception as e:
+                errors.append(f"fallback {i}: {e}")
                 logger.warning("fallback_failed", fallback_index=i, error=str(e))
 
-        raise Exception("All LLM providers failed")
+        raise RuntimeError("All LLM providers failed" + (f": {errors[-1]}" if errors else ""))
 
     async def stream(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
         async for token in self.primary.stream(messages):

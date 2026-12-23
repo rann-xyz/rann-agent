@@ -194,26 +194,32 @@ class VoiceIO:
         if shutil.which("ffmpeg") is None:
             raise VoiceError("ffmpeg is required to convert audio (apt install ffmpeg)")
         out = Path(dst) if dst else src.with_suffix(".wav")
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-loglevel",
-                "error",
-                "-i",
-                str(src),
-                "-ar",
-                "16000",
-                "-ac",
-                "1",
-                "-c:a",
-                "pcm_s16le",
-                str(out),
-            ],
-            check=True,
-            capture_output=True,
-            timeout=180,
-        )
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(src),
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    "-c:a",
+                    "pcm_s16le",
+                    str(out),
+                ],
+                check=True,
+                capture_output=True,
+                timeout=180,
+            )
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or b"").decode(errors="replace").strip()[-200:]
+            raise VoiceError(f"Could not decode audio file: {detail or exc}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise VoiceError("Audio conversion timed out") from exc
         return out
 
     def transcribe(self, audio_path: str | Path, language: str | None = None) -> str:
@@ -227,8 +233,11 @@ class VoiceIO:
             ) from exc
 
         recognizer = sr.Recognizer()
-        with sr.AudioFile(str(wav_path)) as source:
-            audio = recognizer.record(source)
+        try:
+            with sr.AudioFile(str(wav_path)) as source:
+                audio = recognizer.record(source)
+        except Exception as exc:  # noqa: BLE001 - unreadable audio file
+            raise VoiceError(f"Could not read audio file: {exc}") from exc
 
         stt_lang = language or ("id-ID" if str(self.lang).lower().startswith("id") else "en-US")
         try:

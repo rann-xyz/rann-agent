@@ -403,3 +403,71 @@ class Database:
                 pass  # Column already exists
 
             logger.info("schema_ensured", path=str(self.db_path))
+
+    # ------------------------------------------------------------------
+    # Query helpers (tasks, runs, memories) used by the CLI
+    # ------------------------------------------------------------------
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        """Return a single task row (or None)."""
+        with self._get_conn() as conn:
+            row = conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_tasks(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Return the most recently updated tasks."""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM tasks ORDER BY updated_at DESC LIMIT ?", (int(limit),)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_task(self, task_id: str) -> bool:
+        """Delete a task and its runs/transitions; returns True if it existed."""
+        with self._get_conn() as conn:
+            run_ids = [
+                row["run_id"]
+                for row in conn.execute("SELECT run_id FROM runs WHERE task_id = ?", (task_id,))
+            ]
+            for run_id in run_ids:
+                conn.execute("DELETE FROM state_transitions WHERE run_id = ?", (run_id,))
+                conn.execute("DELETE FROM tool_calls WHERE run_id = ?", (run_id,))
+            conn.execute("DELETE FROM runs WHERE task_id = ?", (task_id,))
+            cursor = conn.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
+            conn.commit()
+        return cursor.rowcount > 0
+
+    def get_incomplete_runs(self) -> list[dict[str, Any]]:
+        """Return runs that never got an end_time."""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM runs WHERE end_time IS NULL ORDER BY start_time DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_transitions(self, run_id: str) -> list[dict[str, Any]]:
+        """Return the state transitions of a run, oldest first."""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM state_transitions WHERE run_id = ? ORDER BY id", (run_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def search_memories(
+        self, query: str = "", memory_type: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Search memories by content (LIKE) and/or type, newest first."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if memory_type:
+            clauses.append("memory_type = ?")
+            params.append(memory_type)
+        if query and query.strip():
+            clauses.append("content LIKE ?")
+            params.append(f"%{query.strip()}%")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM memories {where} ORDER BY updated_at DESC LIMIT ?",
+                (*params, int(limit)),
+            ).fetchall()
+        return [dict(row) for row in rows]

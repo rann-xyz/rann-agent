@@ -30,18 +30,20 @@ class WorkspaceSecurity:
         if ".." in user_path:
             raise ValueError("Path traversal detected")
 
-        # Reject absolute paths
-        if Path(user_path).is_absolute():
-            raise ValueError("Absolute paths not allowed")
-
-        # Resolve the candidate path
-        candidate = (workspace_root / user_path).resolve()
+        # Absolute paths are fine as long as they resolve inside the workspace
+        candidate_input = Path(user_path)
+        if candidate_input.is_absolute():
+            candidate = candidate_input.resolve()
+        else:
+            candidate = (workspace_root / user_path).resolve()
 
         # Verify containment using canonical paths
         try:
             candidate.relative_to(workspace_root)
         except ValueError:
-            raise ValueError("Path escapes workspace boundary")
+            if candidate_input.is_absolute():
+                raise ValueError("Absolute path outside workspace") from None
+            raise ValueError("Path escapes workspace boundary") from None
 
         return candidate
 
@@ -61,18 +63,22 @@ class WorkspaceSecurity:
         if ".." in user_path:
             raise ValueError("Path traversal detected")
 
-        # Reject absolute paths
-        if Path(user_path).is_absolute():
-            raise ValueError("Absolute paths not allowed")
+        # Absolute paths are fine as long as they resolve inside the workspace
+        candidate_input = Path(user_path)
+        if candidate_input.is_absolute():
+            candidate = candidate_input.resolve()
+        else:
+            candidate = (workspace_root / user_path).resolve()
 
-        candidate = (workspace_root / user_path).resolve()
         exists = candidate.exists()
 
         # Verify containment
         try:
             candidate.relative_to(workspace_root)
         except ValueError:
-            raise ValueError("Path escapes workspace boundary")
+            if candidate_input.is_absolute():
+                raise ValueError("Absolute path outside workspace") from None
+            raise ValueError("Path escapes workspace boundary") from None
 
         if must_exist and not exists:
             raise ValueError(f"Path does not exist: {user_path}")
